@@ -1,4 +1,5 @@
 import { Briefcase, Megaphone, Users } from "lucide-react";
+import Image from "next/image";
 import { experience, type ExperienceItem } from "@/data/experience";
 import { Reveal } from "./Reveal";
 import { Section } from "./Section";
@@ -45,6 +46,20 @@ export function Experience() {
                         <li key={point}>{point}</li>
                       ))}
                     </ul>
+                  ) : null}
+                  {item.image ? (
+                    <figure className="mt-5">
+                      <Image
+                        src={item.image.src}
+                        alt={item.image.alt}
+                        placeholder="blur"
+                        sizes="(min-width: 1024px) 680px, 100vw"
+                        className="w-full max-w-2xl rounded-xl border border-slate-800 object-cover"
+                      />
+                      {item.image.caption ? (
+                        <figcaption className="mt-2 text-xs text-slate-400">{item.image.caption}</figcaption>
+                      ) : null}
+                    </figure>
                   ) : null}
                 </article>
               </Reveal>

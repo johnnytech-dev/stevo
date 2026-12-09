@@ -1,3 +1,6 @@
+import type { StaticImageData } from "next/image";
+import awsCommunitySession from "@/public/images/aws-community-session.png";
+
 export interface ExperienceItem {
   role: string;
   organization: string;
@@ -6,6 +9,8 @@ export interface ExperienceItem {
   summary?: string;
   points?: string[];
   kind: "Work" | "Community" | "Leadership";
+  /** Optional photo. Import it statically so next/image knows its size and adds a blur placeholder. */
+  image?: { src: StaticImageData; alt: string; caption?: string };
 }
 
 export const experience: ExperienceItem[] = [
@@ -23,6 +28,12 @@ export const experience: ExperienceItem[] = [
       "Co-organized and led technical sessions, including Introduction to AWS at Cavendish University Uganda.",
       "Participated in AWS Student Community Days at MUBS and UTAMU.",
     ],
+    image: {
+      src: awsCommunitySession,
+      alt: "Students seated at desks with laptops and phones during a tech community session, several wearing AWS Builder Center T-shirts.",
+      // TODO: name the specific event and venue if you want them in the caption.
+      caption: "AWS student builder community session",
+    },
   },
   {
     role: "Organizing Committee Member",

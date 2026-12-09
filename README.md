@@ -1,79 +1,37 @@
-# Onyango John Steven: Portfolio
+# Hi, I'm Onyango John Steven 👋
 
-A single-page, dark-mode-first developer portfolio built with Next.js (App Router), TypeScript (strict), Tailwind CSS v4 and Framer Motion.
+**Software Engineer | AI & Voice-First Systems Builder | Cloud & Full-Stack Developer**
+Kampala, Uganda
 
-## Getting started
+I'm a BSc. Software Engineering student at Cavendish University Uganda (CUU) and a Software Engineer at RENOA. I build voice-first AI applications, local-language speech interfaces, agentic AI workflows (Model Context Protocol) and full-stack web platforms. I also help lead cloud and engineering community initiatives across Kampala.
 
-Requires Node.js 20.9 or newer.
+<!-- TODO: once the portfolio is deployed, add a line here: 🌐 **Portfolio:** https://your-domain -->
 
-```bash
-npm install
-npm run dev      # http://localhost:3000
-npm run lint     # ESLint (next/core-web-vitals + TypeScript rules)
-npm run build    # production build
-npm start        # serve the production build
-```
+## Featured projects
 
-Optional: copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_SITE_URL` to your real domain.
+| Project | What it is | Link |
+| --- | --- | --- |
+| **Sautika** | Voice-first AI web platform for accessible, local-language speech interfaces and conversational workflows. Submitted to the Brahmam Global Innovation Grand Challenge 2026 and AMLD Africa 2027. | [Live](https://sautika.vercel.app) |
+| **CAMPUS-CURB** | E-commerce platform for buying and selling IT hardware and computing accessories across university campuses. | [Live](https://onyangojohnsteven-ship-it.github.io/CAMPUS-CURB/) |
+| **AMCFOOD** | Full-stack food and seafood ordering app with menu browsing, cart, checkout and a relational database. | [Repo](https://github.com/johnnytech-dev/AMCFOOD) |
+| **Students Management System** | Academic administration platform for student records, enrollment and reporting. | [Repo](https://github.com/johnnytech-dev/STUDENTS-MANAGEMENT-SYSTEM) |
+| **YEP Activity Management System** | Prototype for tracking and managing youth engagement activities and workflows. | [Live](https://loquacious-treacle-76da89.netlify.app) |
 
-## Project structure
+## Community
 
-```
-app/
-  layout.tsx            Root layout: fonts, metadata, JSON-LD, skip link
-  page.tsx              Assembles the sections
-  globals.css           Tailwind import, theme tokens, grid/glow utilities
-  opengraph-image.tsx   Generated 1200x630 social card (next/og)
-  icon.svg              Favicon
-  sitemap.ts, robots.ts
-components/
-  Navbar.tsx            Sticky nav, active-section highlight, mobile menu
-  Hero.tsx, About.tsx, Experience.tsx, TechStack.tsx, Contact.tsx, Footer.tsx
-  ContactForm.tsx       Builds a pre-filled mailto: link (no backend)
-  projects/             Filterable grid, card, accessible <dialog> modal, links
-  Section.tsx, Reveal.tsx, Tag.tsx, ButtonLink.tsx, Avatar.tsx
-  MotionProvider.tsx    Respects prefers-reduced-motion for all animations
-  JsonLd.tsx            schema.org Person
-  icons/BrandIcons.tsx  Inline GitHub and LinkedIn SVGs
-data/
-  profile.ts            Name, headline, bio, links, avatar
-  projects.ts           Typed project list and filter categories
-  experience.ts         Experience, leadership and community entries
-  skills.ts             Tech stack groups
-lib/
-  site.ts               Site URL, title, description, nav items
-  useActiveSection.ts   IntersectionObserver hook for the nav
-  cn.ts                 Class-name helper
-```
+- **Core Team Member & Workshop Leader, AWS Student Builder Group (CUU).** Co-organized and led technical sessions, including *Introduction to AWS* at Cavendish University Uganda, and took part in AWS Student Community Days at MUBS and UTAMU.
+- **Organizing Committee Member, IEEE Student Branch.**
 
-## Customizing
+<img src="public/images/aws-community-session.png" alt="Students at desks with laptops and phones during a tech community session, several wearing AWS Builder Center T-shirts" width="600">
 
-All content lives in `data/`. Components only render it.
+## Get in touch
 
-- **Profile and links:** `data/profile.ts`.
-- **Profile photo:** put an image in `public/` (e.g. `public/avatar.jpg`) and set `avatar: "/avatar.jpg"` in `data/profile.ts`. It is rendered with `next/image`. Until then an initials monogram is shown.
-- **Projects:** add or edit entries in `data/projects.ts`.
-  - `categories` drives the filter tabs (`AI & Voice`, `Full-Stack`, `Systems`).
-  - `details` (optional) is a longer write-up for the modal; it falls back to `description`.
-  - `highlights` (optional) is shown in the modal only when present.
-  - A project with no `live` or `repo` link renders as a static card with no modal.
-- **Experience:** `data/experience.ts`. Add `period` to show dates.
-- **Tech stack:** `data/skills.ts`. Add only skills you can back up.
-- **Colors and fonts:** `app/globals.css` and `app/layout.tsx`. The accent is Tailwind's `cyan`; search and replace to change it.
-- **Site URL / SEO copy:** `lib/site.ts`.
+Open to opportunities and collaborations.
 
-## Deploying to Vercel
+- 📧 [onyangojohnsteven@gmail.com](mailto:onyangojohnsteven@gmail.com)
+- 💼 [LinkedIn](https://www.linkedin.com/in/onyango-john-steven-9794a1376)
+- 🐙 Also on GitHub as [@onyangojohnsteven-ship-it](https://github.com/onyangojohnsteven-ship-it)
 
-1. Push this folder to a GitHub repository.
-2. In Vercel, choose **Add New → Project** and import the repository. The defaults (framework: Next.js, build: `next build`) work as-is.
-3. Under **Settings → Environment Variables**, add `NEXT_PUBLIC_SITE_URL` with your production URL (e.g. `https://your-name.vercel.app` or a custom domain), then redeploy.
-4. Optional: add a custom domain under **Settings → Domains**, and update `NEXT_PUBLIC_SITE_URL` to match.
+---
 
-After deploying, check the social card with a link preview tool and submit `/sitemap.xml` in Google Search Console.
-
-## Accessibility and performance notes
-
-- Semantic landmarks, a skip link, visible focus outlines and AA-contrast colors on the dark theme.
-- The project modal uses the native `<dialog>` element: focus is kept inside while open, Esc and backdrop clicks close it, and focus returns to the card that opened it.
-- Animations go through Framer Motion's `MotionConfig reducedMotion="user"`; smooth scrolling and the modal animation are disabled under `prefers-reduced-motion`.
-- Fonts load through `next/font` (self-hosted, no layout shift); the page is statically prerendered.
+<sub>This repository also contains the source of my portfolio site (Next.js, TypeScript, Tailwind CSS). See [docs/SETUP.md](docs/SETUP.md) to run or deploy it.</sub>

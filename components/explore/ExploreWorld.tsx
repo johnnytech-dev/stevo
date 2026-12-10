@@ -80,7 +80,11 @@ export function ExploreWorld() {
 
     // Deep links such as /explore#projects start at that stop.
     const startZone = ZONES.find((z) => `#${z.id}` === window.location.hash);
-    if (startZone) world.driveTo(startZone.id);
+    if (startZone) {
+      world.driveTo(startZone.id);
+      // A link to a specific stop skips the start screen (deferred so it isn't a sync update in the effect).
+      queueMicrotask(() => setStarted(true));
+    }
 
     // Horn: a short two-tone beep made with Web Audio (no sound files needed).
     let audio: AudioContext | null = null;

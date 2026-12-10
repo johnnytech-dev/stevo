@@ -37,11 +37,11 @@ export function Sidebar() {
           </ButtonLink>
         </div>
         <Link
-          href="/explore"
+          href="/"
           className="group mt-4 inline-flex items-center gap-2 text-sm font-medium text-slate-300 hover:text-cyan-300"
         >
           <Box className="size-4 text-cyan-300" aria-hidden="true" />
-          Explore in 3D: drive around my portfolio
+          Back to the 3D world: drive around my portfolio
           <ArrowRight
             className="size-4 transition-transform group-hover:translate-x-1 motion-reduce:transition-none"
             aria-hidden="true"

@@ -299,6 +299,162 @@ export function createWorld(
     placed++;
   }
 
+  // Crates: light pushable boxes that hop and tumble when the rover hits them.
+  interface Crate {
+    mesh: THREE.Mesh;
+    x: number;
+    z: number;
+    y: number;
+    vx: number;
+    vz: number;
+    vy: number;
+    spinX: number;
+    spinZ: number;
+  }
+  const CRATE_SIZE = 1.1;
+  const CRATE_R = 0.65;
+  const crateGeo = new THREE.BoxGeometry(CRATE_SIZE, CRATE_SIZE, CRATE_SIZE);
+  const crateMats = ZONES.map(
+    (z) => new THREE.MeshStandardMaterial({ color: z.color, roughness: 0.5, emissive: z.color, emissiveIntensity: 0.12 }),
+  );
+  const crates: Crate[] = [];
+  // Small clusters on open ground and on the road.
+  const clusters: Array<[number, number]> = [
+    [-9, 3],
+    [9, 3],
+    [0, -12],
+    [-16, -14],
+    [17, -12],
+  ];
+  clusters.forEach(([cx, cz], ci) => {
+    for (let i = 0; i < 4; i++) {
+      const mesh = new THREE.Mesh(crateGeo, crateMats[(ci + i) % crateMats.length]);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      const crate: Crate = {
+        mesh,
+        x: cx + (i % 2) * 1.25,
+        z: cz + Math.floor(i / 2) * 1.25,
+        y: 0,
+        vx: 0,
+        vz: 0,
+        vy: 0,
+        spinX: 0,
+        spinZ: 0,
+      };
+      mesh.position.set(crate.x, CRATE_SIZE / 2, crate.z);
+      scene.add(mesh);
+      crates.push(crate);
+    }
+  });
+
+  const RIGHT_ANGLE = Math.PI / 2;
+  function stepCrates(dt: number, roverVX: number, roverVZ: number) {
+    for (const c of crates) {
+      // Rover hit: push out and transfer momentum along the contact normal.
+      const dx = c.x - state.x;
+      const dz = c.z - state.z;
+      const d = Math.hypot(dx, dz);
+      const min = 1.25 + CRATE_R;
+      if (d < min && d > 0.0001) {
+        const nx = dx / d;
+        const nz = dz / d;
+        c.x = state.x + nx * min;
+        c.z = state.z + nz * min;
+        const closing = roverVX * nx + roverVZ * nz;
+        if (closing > 0) {
+          c.vx += nx * closing * 1.2 + roverVX * 0.25;
+          c.vz += nz * closing * 1.2 + roverVZ * 0.25;
+          if (c.y === 0) c.vy = Math.min(7, closing * 0.45);
+          c.spinX += (Math.random() - 0.5) * closing * 1.5;
+          c.spinZ += (Math.random() - 0.5) * closing * 1.5;
+          state.speed *= 0.9;
+        }
+      }
+    }
+
+    // Crate-on-crate: separate and swap normal velocity (equal masses).
+    for (let i = 0; i < crates.length; i++) {
+      for (let j = i + 1; j < crates.length; j++) {
+        const a = crates[i];
+        const b = crates[j];
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const d = Math.hypot(dx, dz);
+        const min = CRATE_R * 2;
+        if (d < min && d > 0.0001) {
+          const nx = dx / d;
+          const nz = dz / d;
+          const overlap = (min - d) / 2;
+          a.x -= nx * overlap;
+          a.z -= nz * overlap;
+          b.x += nx * overlap;
+          b.z += nz * overlap;
+          const rel = (a.vx - b.vx) * nx + (a.vz - b.vz) * nz;
+          if (rel > 0) {
+            a.vx -= nx * rel * 0.9;
+            a.vz -= nz * rel * 0.9;
+            b.vx += nx * rel * 0.9;
+            b.vz += nz * rel * 0.9;
+          }
+        }
+      }
+    }
+
+    for (const c of crates) {
+      c.x += c.vx * dt;
+      c.z += c.vz * dt;
+      c.vy -= 22 * dt;
+      c.y += c.vy * dt;
+      if (c.y <= 0) {
+        c.y = 0;
+        c.vy = Math.abs(c.vy) > 2 ? -c.vy * 0.3 : 0;
+        // Ground friction.
+        const f = Math.min(1, 3.5 * dt);
+        c.vx -= c.vx * f;
+        c.vz -= c.vz * f;
+        c.spinX -= c.spinX * f * 1.5;
+        c.spinZ -= c.spinZ * f * 1.5;
+      }
+
+      // Bounce off trees, rocks, the plinth and the island edge.
+      for (const s of colliders) {
+        const dx = c.x - s.x;
+        const dz = c.z - s.z;
+        const d = Math.hypot(dx, dz);
+        const min = s.r + CRATE_R;
+        if (d < min && d > 0.0001) {
+          const nx = dx / d;
+          const nz = dz / d;
+          c.x = s.x + nx * min;
+          c.z = s.z + nz * min;
+          const vn = c.vx * nx + c.vz * nz;
+          if (vn < 0) {
+            c.vx -= 1.5 * vn * nx;
+            c.vz -= 1.5 * vn * nz;
+          }
+        }
+      }
+      const r = Math.hypot(c.x, c.z);
+      if (r > WORLD_RADIUS) {
+        c.x *= WORLD_RADIUS / r;
+        c.z *= WORLD_RADIUS / r;
+        c.vx *= -0.4;
+        c.vz *= -0.4;
+      }
+
+      const rot = c.mesh.rotation;
+      rot.x += c.spinX * dt;
+      rot.z += c.spinZ * dt;
+      // Once resting, settle flat on the nearest face.
+      if (c.y === 0 && Math.abs(c.spinX) + Math.abs(c.spinZ) < 0.5) {
+        rot.x = THREE.MathUtils.lerp(rot.x, Math.round(rot.x / RIGHT_ANGLE) * RIGHT_ANGLE, Math.min(1, 8 * dt));
+        rot.z = THREE.MathUtils.lerp(rot.z, Math.round(rot.z / RIGHT_ANGLE) * RIGHT_ANGLE, Math.min(1, 8 * dt));
+      }
+      c.mesh.position.set(c.x, c.y + CRATE_SIZE / 2, c.z);
+    }
+  }
+
   // Rover and driving state.
   const rover = buildRover();
   scene.add(rover.group);
@@ -346,6 +502,8 @@ export function createWorld(
         state.speed *= 0.6;
       }
     }
+
+    stepCrates(dt, Math.sin(state.heading) * state.speed, Math.cos(state.heading) * state.speed);
 
     rover.group.position.set(state.x, 0, state.z);
     rover.group.rotation.y = state.heading;

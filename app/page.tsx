@@ -1,30 +1,18 @@
-import { About } from "@/components/About";
-import { Contact } from "@/components/Contact";
-import { Experience } from "@/components/Experience";
-import { Footer } from "@/components/Footer";
-import { Navbar } from "@/components/Navbar";
-import { Projects } from "@/components/projects/Projects";
-import { Sidebar } from "@/components/Sidebar";
-import { TechStack } from "@/components/TechStack";
+import Link from "next/link";
+import { ExploreWorld } from "@/components/explore/ExploreWorld";
+import { profile } from "@/data/profile";
 
-export default function Home() {
+// Title, description and canonical URL come from the root layout.
+
+export default function HomePage() {
   return (
-    <div id="top">
-      <Navbar />
-      <div aria-hidden="true" className="bg-grid pointer-events-none absolute inset-x-0 top-0 -z-10 h-[640px]" />
-      <div className="mx-auto min-h-screen max-w-7xl px-6 md:px-12 lg:px-24">
-        <div className="lg:flex lg:justify-between lg:gap-8">
-          <Sidebar />
-          <main id="main" tabIndex={-1} className="pt-20 focus:outline-none lg:w-[52%] lg:py-24">
-            <About />
-            <Projects />
-            <Experience />
-            <TechStack />
-            <Contact />
-            <Footer />
-          </main>
-        </div>
+    <main id="main" tabIndex={-1} className="focus:outline-none">
+      <ExploreWorld />
+      {/* Plain-text summary for search engines and screen readers. */}
+      <div className="sr-only">
+        <p>{profile.bio}</p>
+        <Link href="/classic">Read the portfolio as a regular page</Link>
       </div>
-    </div>
+    </main>
   );
 }

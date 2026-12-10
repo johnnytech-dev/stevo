@@ -22,9 +22,9 @@ Optional: copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_SITE_URL` to 
 public/images/          Photos (imported from data/ files)
 app/
   layout.tsx            Root layout: fonts, metadata, JSON-LD, skip link
-  page.tsx              Home: sticky sidebar + scrolling sections
+  page.tsx              Home: the 3D world (start screen, drive to each section)
+  classic/page.tsx      /classic: regular page with sticky sidebar + scrolling sections
   archive/page.tsx      /archive: table of all projects
-  explore/page.tsx      /explore: 3D drive-around version of the portfolio
   globals.css           Tailwind import, theme tokens, grid/glow utilities
   opengraph-image.tsx   Generated 1200x630 social card (next/og)
   icon.svg              Favicon
@@ -53,9 +53,9 @@ lib/
   cn.ts                 Class-name helper
 ```
 
-## 3D explore page
+## 3D homepage
 
-`/explore` is an original 3D island built with Three.js: drive a rover with WASD or the arrow keys (on-screen buttons on touch screens) and park on a glowing pad to open that section. The quick-jump buttons and deep links such as `/explore#projects` take you straight to a stop. Its panels read from the same `data/` files as the main site, so there is nothing extra to update. Stop positions, colours and scenery live in `components/explore/scene.ts`.
+The homepage is an original 3D island built with Three.js. After the start screen, drive a rover with WASD or the arrow keys (on-screen buttons on touch screens), press H to honk, knock the crates around, and park on a glowing pad to open that section. The quick-jump buttons and deep links such as `/#projects` take you straight to a stop. The regular site is at `/classic`, and old `/explore` links redirect to `/`. Its panels read from the same `data/` files as the main site, so there is nothing extra to update. Stop positions, colours and scenery live in `components/explore/scene.ts`.
 
 ## Customizing
 

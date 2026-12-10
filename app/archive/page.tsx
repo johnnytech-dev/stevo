@@ -25,7 +25,7 @@ export default function ArchivePage() {
 
   return (
     <div className="mx-auto min-h-screen max-w-7xl px-6 py-12 md:px-12 md:py-20 lg:px-24 lg:py-24">
-      <Link href="/" className="group inline-flex items-center gap-2 font-semibold text-cyan-300 hover:text-cyan-200">
+      <Link href="/classic" className="group inline-flex items-center gap-2 font-semibold text-cyan-300 hover:text-cyan-200">
         <ArrowLeft
           className="size-4 transition-transform group-hover:-translate-x-1 motion-reduce:transition-none"
           aria-hidden="true"

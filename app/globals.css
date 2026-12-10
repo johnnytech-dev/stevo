@@ -65,6 +65,25 @@ dialog::backdrop {
   backdrop-filter: blur(4px);
 }
 
+/* On-screen driving buttons on the 3D explore page. */
+@utility touch-btn {
+  display: grid;
+  place-items: center;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--color-slate-700);
+  background: rgb(15 23 42 / 0.8);
+  color: var(--color-slate-100);
+  backdrop-filter: blur(8px);
+  touch-action: none;
+
+  &:active {
+    background: var(--color-cyan-400);
+    color: var(--color-slate-950);
+  }
+}
+
 @utility bg-grid {
   background-image:
     linear-gradient(to right, rgb(148 163 184 / 0.08) 1px, transparent 1px),

@@ -22,14 +22,20 @@ Optional: copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_SITE_URL` to 
 public/images/          Photos (imported from data/ files)
 app/
   layout.tsx            Root layout: fonts, metadata, JSON-LD, skip link
-  page.tsx              Assembles the sections
+  page.tsx              Home: sticky sidebar + scrolling sections
+  archive/page.tsx      /archive: table of all projects
+  explore/page.tsx      /explore: 3D drive-around version of the portfolio
   globals.css           Tailwind import, theme tokens, grid/glow utilities
   opengraph-image.tsx   Generated 1200x630 social card (next/og)
   icon.svg              Favicon
   sitemap.ts, robots.ts
 components/
-  Navbar.tsx            Sticky nav, active-section highlight, mobile menu
-  Hero.tsx, About.tsx, Experience.tsx, TechStack.tsx, Contact.tsx, Footer.tsx
+  Sidebar.tsx           Intro column (sticky on desktop) with SectionNav and SocialLinks
+  Navbar.tsx            Top bar and menu for small screens
+  Spotlight.tsx         Mouse-follow glow on large screens
+  HoverCard.tsx         Row that highlights on hover while siblings dim
+  About.tsx, Experience.tsx, TechStack.tsx, Contact.tsx, Footer.tsx
+  explore/              Three.js world (scene.ts), page UI and stop panels
   ContactForm.tsx       Builds a pre-filled mailto: link (no backend)
   projects/             Filterable grid, card, accessible <dialog> modal, links
   Section.tsx, Reveal.tsx, Tag.tsx, ButtonLink.tsx, Avatar.tsx
@@ -46,6 +52,10 @@ lib/
   useActiveSection.ts   IntersectionObserver hook for the nav
   cn.ts                 Class-name helper
 ```
+
+## 3D explore page
+
+`/explore` is an original 3D island built with Three.js: drive a rover with WASD or the arrow keys (on-screen buttons on touch screens) and park on a glowing pad to open that section. The quick-jump buttons and deep links such as `/explore#projects` take you straight to a stop. Its panels read from the same `data/` files as the main site, so there is nothing extra to update. Stop positions, colours and scenery live in `components/explore/scene.ts`.
 
 ## Customizing
 

@@ -1,4 +1,5 @@
-import { ArrowRight, Mail, MapPin } from "lucide-react";
+import { ArrowRight, Box, Mail, MapPin } from "lucide-react";
+import Link from "next/link";
 import { profile } from "@/data/profile";
 import { ButtonLink } from "./ButtonLink";
 import { SectionNav } from "./SectionNav";
@@ -35,6 +36,17 @@ export function Sidebar() {
             Get in Touch
           </ButtonLink>
         </div>
+        <Link
+          href="/explore"
+          className="group mt-4 inline-flex items-center gap-2 text-sm font-medium text-slate-300 hover:text-cyan-300"
+        >
+          <Box className="size-4 text-cyan-300" aria-hidden="true" />
+          Explore in 3D: drive around my portfolio
+          <ArrowRight
+            className="size-4 transition-transform group-hover:translate-x-1 motion-reduce:transition-none"
+            aria-hidden="true"
+          />
+        </Link>
 
         <SectionNav />
       </div>

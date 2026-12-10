@@ -1,3 +1,5 @@
+import type { StaticImageData } from "next/image";
+
 export const PROJECT_CATEGORIES = ["AI & Voice", "Full-Stack", "Systems"] as const;
 
 export type ProjectCategory = (typeof PROJECT_CATEGORIES)[number];
@@ -21,6 +23,16 @@ export interface Project {
     live?: string;
     repo?: string;
   };
+  /**
+   * Optional screenshot. Put it in public/images/projects/, import it at the top of this file and set
+   * `image: { src, alt }`. Without one, a lettered tile is shown.
+   * TODO: add screenshots of your projects.
+   */
+  image?: { src: StaticImageData; alt: string };
+  /** TODO: year built. The archive page shows a Year column once any project has one. */
+  year?: number;
+  /** TODO: technologies used. The archive page shows a "Built with" column once any project has them. */
+  builtWith?: string[];
 }
 
 /** A project with no live or repo link renders as a static, non-clickable card. */

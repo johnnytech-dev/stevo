@@ -7,6 +7,7 @@ import { cn } from "@/lib/cn";
 import { navItems, sectionIds } from "@/lib/site";
 import { useActiveSection } from "@/lib/useActiveSection";
 
+/** Sticky top bar with a menu for small and medium screens. Large screens use the sidebar nav. */
 export function Navbar() {
   const active = useActiveSection(sectionIds);
   const [open, setOpen] = useState(false);
@@ -21,8 +22,8 @@ export function Navbar() {
   }, [open]);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md">
-      <nav aria-label="Primary" className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
+    <div className="sticky top-0 z-40 border-b border-slate-800/80 bg-slate-950/85 backdrop-blur-md lg:hidden">
+      <nav aria-label="Primary" className="flex h-14 items-center justify-between px-6 md:px-12">
         <a href="#top" className="font-mono text-sm font-semibold text-slate-100 hover:text-cyan-300">
           <span aria-hidden="true" className="text-cyan-400">&lt;</span>
           {profile.initials}
@@ -30,29 +31,9 @@ export function Navbar() {
           <span className="sr-only"> {profile.name}, back to top</span>
         </a>
 
-        <ul className="hidden items-center gap-1 md:flex">
-          {navItems.map((item) => {
-            const isActive = active === item.id;
-            return (
-              <li key={item.id}>
-                <a
-                  href={`#${item.id}`}
-                  aria-current={isActive ? "true" : undefined}
-                  className={cn(
-                    "rounded-md px-3 py-2 text-sm transition-colors",
-                    isActive ? "bg-cyan-400/10 text-cyan-300" : "text-slate-300 hover:text-slate-50",
-                  )}
-                >
-                  {item.label}
-                </a>
-              </li>
-            );
-          })}
-        </ul>
-
         <button
           type="button"
-          className="inline-flex size-10 items-center justify-center rounded-md text-slate-200 hover:bg-slate-800 md:hidden"
+          className="inline-flex size-10 items-center justify-center rounded-md text-slate-200 hover:bg-slate-800"
           aria-expanded={open}
           aria-controls="mobile-nav"
           aria-label={open ? "Close menu" : "Open menu"}
@@ -62,8 +43,8 @@ export function Navbar() {
         </button>
       </nav>
 
-      <div id="mobile-nav" hidden={!open} className="border-t border-slate-800 md:hidden">
-        <ul className="mx-auto flex max-w-6xl flex-col gap-1 px-4 py-3">
+      <div id="mobile-nav" hidden={!open} className="border-t border-slate-800">
+        <ul className="flex flex-col gap-1 px-6 py-3 md:px-12">
           {navItems.map((item) => {
             const isActive = active === item.id;
             return (
@@ -84,6 +65,6 @@ export function Navbar() {
           })}
         </ul>
       </div>
-    </header>
+    </div>
   );
 }

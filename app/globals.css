@@ -24,8 +24,15 @@
   color-scheme: dark;
 }
 
+/* Room for the mobile top bar; on large screens, align sections with the sidebar's top padding. */
 html {
-  scroll-padding-top: 5rem;
+  scroll-padding-top: 3.5rem;
+}
+
+@media (min-width: 64rem) {
+  html {
+    scroll-padding-top: 6rem;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

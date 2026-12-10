@@ -1,6 +1,8 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
+import { ArrowRight } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useRef, useState } from "react";
 import { PROJECT_CATEGORIES, projects, type Project, type ProjectCategory } from "@/data/projects";
 import { cn } from "@/lib/cn";
@@ -29,12 +31,7 @@ export function Projects() {
   }, []);
 
   return (
-    <Section
-      id="projects"
-      eyebrow="02. Projects"
-      title="Featured projects"
-      description="AI and voice platforms, full-stack web apps and systems work. Select a project for details."
-    >
+    <Section id="projects" title="Projects">
       <div role="group" aria-label="Filter projects by category" className="flex flex-wrap gap-2">
         {FILTERS.map((item) => {
           const isActive = filter === item;
@@ -60,15 +57,15 @@ export function Projects() {
         Showing {visible.length} {visible.length === 1 ? "project" : "projects"}
       </p>
 
-      <motion.ul layout className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      <motion.ul layout className="group/list mt-10 space-y-12">
         <AnimatePresence mode="popLayout" initial={false}>
           {visible.map((project) => (
             <motion.li
               key={project.slug}
               layout
-              initial={{ opacity: 0, scale: 0.97 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.97 }}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.2 }}
             >
               <ProjectCard project={project} onOpen={open} />
@@ -76,6 +73,17 @@ export function Projects() {
           ))}
         </AnimatePresence>
       </motion.ul>
+
+      <Link
+        href="/archive"
+        className="group mt-12 inline-flex items-center gap-1 font-semibold text-slate-100 hover:text-cyan-300"
+      >
+        View Full Project Archive
+        <ArrowRight
+          className="size-4 transition-transform group-hover:translate-x-1 motion-reduce:transition-none"
+          aria-hidden="true"
+        />
+      </Link>
 
       <ProjectModal project={selected} onClose={close} />
     </Section>

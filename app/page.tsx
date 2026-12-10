@@ -2,24 +2,29 @@ import { About } from "@/components/About";
 import { Contact } from "@/components/Contact";
 import { Experience } from "@/components/Experience";
 import { Footer } from "@/components/Footer";
-import { Hero } from "@/components/Hero";
 import { Navbar } from "@/components/Navbar";
 import { Projects } from "@/components/projects/Projects";
+import { Sidebar } from "@/components/Sidebar";
 import { TechStack } from "@/components/TechStack";
 
 export default function Home() {
   return (
     <div id="top">
       <Navbar />
-      <main id="main" tabIndex={-1} className="focus:outline-none">
-        <Hero />
-        <About />
-        <Projects />
-        <Experience />
-        <TechStack />
-        <Contact />
-      </main>
-      <Footer />
+      <div aria-hidden="true" className="bg-grid pointer-events-none absolute inset-x-0 top-0 -z-10 h-[640px]" />
+      <div className="mx-auto min-h-screen max-w-7xl px-6 md:px-12 lg:px-24">
+        <div className="lg:flex lg:justify-between lg:gap-8">
+          <Sidebar />
+          <main id="main" tabIndex={-1} className="pt-20 focus:outline-none lg:w-[52%] lg:py-24">
+            <About />
+            <Projects />
+            <Experience />
+            <TechStack />
+            <Contact />
+            <Footer />
+          </main>
+        </div>
+      </div>
     </div>
   );
 }

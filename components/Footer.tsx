@@ -1,16 +1,34 @@
 import { profile } from "@/data/profile";
 
+const linkClass = "font-medium text-slate-300 hover:text-cyan-300";
+
+/** Credits line at the end of the content column. */
 export function Footer() {
   return (
-    <footer className="border-t border-slate-800">
-      <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-8 text-sm text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-        <p>
-          &copy; {new Date().getFullYear()} {profile.name}. {profile.location}.
-        </p>
+    <footer className="max-w-md pb-16 text-sm text-slate-400 sm:pb-0">
+      <p>
+        Designed and built by {profile.name}. Coded with{" "}
+        <a href="https://nextjs.org/" target="_blank" rel="noopener noreferrer" className={linkClass}>
+          Next.js
+        </a>{" "}
+        and{" "}
+        <a href="https://tailwindcss.com/" target="_blank" rel="noopener noreferrer" className={linkClass}>
+          Tailwind CSS
+        </a>
+        , deployed with{" "}
+        <a href="https://vercel.com/" target="_blank" rel="noopener noreferrer" className={linkClass}>
+          Vercel
+        </a>
+        . Text is set in Inter and JetBrains Mono.
+      </p>
+      <p className="mt-4 flex flex-wrap items-center justify-between gap-2">
+        <span>
+          &copy; {new Date().getFullYear()} {profile.name}
+        </span>
         <a href="#top" className="hover:text-cyan-300">
           Back to top ↑
         </a>
-      </div>
+      </p>
     </footer>
   );
 }

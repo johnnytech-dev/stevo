@@ -23,6 +23,11 @@ export interface Profile {
    * TODO: add a photo to /public and set this path. While it is null, an initials monogram is shown.
    */
   avatar: string | null;
+  /**
+   * Path to a résumé PDF in /public (for example "/resume.pdf").
+   * TODO: add your CV to /public and set this path. The "View Full Résumé" link is hidden while null.
+   */
+  resumeUrl: string | null;
 }
 
 export const profile: Profile = {
@@ -54,4 +59,5 @@ export const profile: Profile = {
     linkedin: "https://www.linkedin.com/in/onyango-john-steven-9794a1376",
   },
   avatar: null,
+  resumeUrl: null,
 };

@@ -2,9 +2,9 @@ import { profile } from "@/data/profile";
 
 /**
  * Canonical site URL, used for metadata, the sitemap and JSON-LD.
- * TODO: set NEXT_PUBLIC_SITE_URL in Vercel (or edit the fallback) once you know your domain.
+ * Override with NEXT_PUBLIC_SITE_URL (e.g. in Vercel) if you move to a custom domain.
  */
-export const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://onyango-john-steven.vercel.app").replace(
+export const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://stevo-six.vercel.app").replace(
   /\/$/,
   "",
 );

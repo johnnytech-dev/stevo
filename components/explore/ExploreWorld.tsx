@@ -1,10 +1,23 @@
 "use client";
 
-import { ArrowDown, ArrowLeft, ArrowUp, ArrowRight, X, type LucideIcon } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ChevronsUp,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+  X,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { profile } from "@/data/profile";
 import { cn } from "@/lib/cn";
+import { RoverAudio } from "./audio";
 import { createWorld, ZONES, type Control, type WorldHandle, type ZoneId } from "./scene";
 import { ZoneContent } from "./ZonePanel";
 
@@ -17,7 +30,11 @@ const KEY_MAP: Record<string, Control> = {
   KeyA: "left",
   ArrowRight: "right",
   KeyD: "right",
+  ShiftLeft: "boost",
+  ShiftRight: "boost",
 };
+
+const ALL_CONTROLS: Control[] = ["forward", "back", "left", "right", "boost"];
 
 /** True when keys should go to a form field or button rather than the rover. */
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -57,6 +74,29 @@ export function ExploreWorld() {
   const [dismissed, setDismissed] = useState<ZoneId | null>(null);
   const [failed, setFailed] = useState(false);
   const [started, setStarted] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const audioRef = useRef<RoverAudio | null>(null);
+  const mutedRef = useRef(false);
+
+  /** Creates the sound engine on the first user gesture (browsers block audio before that). */
+  const ensureAudio = useCallback((): RoverAudio | null => {
+    if (audioRef.current) return audioRef.current;
+    try {
+      const audio = new RoverAudio(mutedRef.current);
+      audioRef.current = audio;
+      worldRef.current?.setAudio(audio);
+      return audio;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    const next = !mutedRef.current;
+    mutedRef.current = next;
+    setMuted(next);
+    audioRef.current?.setMuted(next);
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -86,53 +126,55 @@ export function ExploreWorld() {
       queueMicrotask(() => setStarted(true));
     }
 
-    // Horn: a short two-tone beep made with Web Audio (no sound files needed).
-    let audio: AudioContext | null = null;
-    const honk = () => {
-      audio ??= new AudioContext();
-      const now = audio.currentTime;
-      const gain = audio.createGain();
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(0.15, now + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
-      gain.connect(audio.destination);
-      for (const freq of [392, 494]) {
-        const osc = audio.createOscillator();
-        osc.type = "square";
-        osc.frequency.value = freq;
-        osc.connect(gain);
-        osc.start(now);
-        osc.stop(now + 0.36);
-      }
-    };
-
     const onKey = (down: boolean) => (event: KeyboardEvent) => {
-      if (event.code === "KeyH" && down && !event.repeat && !isTypingTarget(event.target)) {
-        honk();
-        return;
+      if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+      const firstPress = down && !event.repeat;
+      switch (event.code) {
+        case "KeyH":
+          if (firstPress) ensureAudio()?.honk();
+          return;
+        case "KeyM":
+          if (firstPress) toggleMute();
+          return;
+        case "KeyR":
+          if (firstPress) world.respawn();
+          return;
+        case "Space": {
+          // Let Space activate a focused button or link instead of jumping.
+          const onControl = event.target instanceof HTMLElement && /^(BUTTON|A)$/.test(event.target.tagName);
+          if (onControl) return;
+          event.preventDefault();
+          if (firstPress) world.jump();
+          return;
+        }
       }
       const control = KEY_MAP[event.code];
-      if (!control || isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (!control) return;
       event.preventDefault();
+      if (down) ensureAudio();
       world.setControl(control, down);
     };
     const keyDown = onKey(true);
     const keyUp = onKey(false);
     // Releasing keys when the tab loses focus stops the rover driving on by itself.
-    const release = () => (["forward", "back", "left", "right"] as const).forEach((c) => world.setControl(c, false));
+    const release = () => ALL_CONTROLS.forEach((c) => world.setControl(c, false));
+    const gesture = () => ensureAudio();
     window.addEventListener("keydown", keyDown);
     window.addEventListener("keyup", keyUp);
     window.addEventListener("blur", release);
+    window.addEventListener("pointerdown", gesture);
 
     return () => {
       window.removeEventListener("keydown", keyDown);
       window.removeEventListener("keyup", keyUp);
       window.removeEventListener("blur", release);
-      void audio?.close();
+      window.removeEventListener("pointerdown", gesture);
+      audioRef.current?.close();
+      audioRef.current = null;
       world.dispose();
       worldRef.current = null;
     };
-  }, []);
+  }, [ensureAudio, toggleMute]);
 
   const panelZone = zone && zone !== dismissed ? zone : null;
   const panelInfo = panelZone ? ZONES.find((z) => z.id === panelZone) : undefined;
@@ -164,13 +206,25 @@ export function ExploreWorld() {
       {/* Top bar: back link and quick-jump buttons. */}
       <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-start justify-between gap-3 p-4 sm:p-6">
         <div className="pointer-events-auto">
-          <Link
-            href="/classic"
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-950/70 px-3 py-2 text-sm font-medium text-slate-100 backdrop-blur hover:text-cyan-300"
-          >
-            <ArrowLeft className="size-4" aria-hidden="true" />
-            Classic site
-          </Link>
+          <div className="flex items-center gap-2">
+            <Link
+              href="/classic"
+              className="inline-flex items-center gap-2 rounded-lg bg-slate-950/70 px-3 py-2 text-sm font-medium text-slate-100 backdrop-blur hover:text-cyan-300"
+            >
+              <ArrowLeft className="size-4" aria-hidden="true" />
+              Classic site
+            </Link>
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-pressed={muted}
+              aria-label={muted ? "Turn sound on" : "Mute sound"}
+              title={muted ? "Sound off (M)" : "Sound on (M)"}
+              className="inline-flex size-9 items-center justify-center rounded-lg bg-slate-950/70 text-slate-100 backdrop-blur hover:text-cyan-300"
+            >
+              {muted ? <VolumeX className="size-4" aria-hidden="true" /> : <Volume2 className="size-4" aria-hidden="true" />}
+            </button>
+          </div>
           <h1 className="mt-3 text-lg font-bold text-slate-50 drop-shadow sm:text-xl">{profile.name}</h1>
           <p className="text-xs text-cyan-300 drop-shadow sm:text-sm">{profile.headline[0]}</p>
         </div>
@@ -199,16 +253,34 @@ export function ExploreWorld() {
 
       {/* Driving hint (keyboard) and on-screen controls (touch). */}
       <p className="pointer-events-none absolute bottom-6 left-6 hidden rounded-lg bg-slate-950/70 px-3 py-2 text-xs text-slate-300 backdrop-blur pointer-fine:block">
-        Drive with <kbd className="font-mono text-cyan-300">W A S D</kbd> or the arrow keys,{" "}
-        <kbd className="font-mono text-cyan-300">H</kbd> to honk. Park on a glowing pad to open it.
+        <kbd className="font-mono text-cyan-300">W A S D</kbd> / arrows drive ·{" "}
+        <kbd className="font-mono text-cyan-300">Shift</kbd> boost · <kbd className="font-mono text-cyan-300">Space</kbd>{" "}
+        jump · <kbd className="font-mono text-cyan-300">R</kbd> reset · <kbd className="font-mono text-cyan-300">H</kbd>{" "}
+        honk. Park on a glowing pad to open it.
       </p>
-      <div className="absolute bottom-6 left-1/2 hidden -translate-x-1/2 grid-cols-3 gap-2 pointer-coarse:grid">
+      <div className="absolute bottom-5 left-4 hidden grid-cols-3 gap-2 pointer-coarse:grid">
         <span />
         <TouchButton control="forward" label="Drive forward" icon={ArrowUp} onControl={setControl} />
         <span />
         <TouchButton control="left" label="Steer left" icon={ArrowLeft} onControl={setControl} />
         <TouchButton control="back" label="Reverse" icon={ArrowDown} onControl={setControl} />
         <TouchButton control="right" label="Steer right" icon={ArrowRight} onControl={setControl} />
+      </div>
+      <div className="absolute right-4 bottom-5 hidden flex-col items-end gap-2 pointer-coarse:flex">
+        <button
+          type="button"
+          aria-label="Reset rover"
+          className="touch-btn size-11!"
+          onClick={() => worldRef.current?.respawn()}
+        >
+          <RotateCcw className="size-5" aria-hidden="true" />
+        </button>
+        <div className="flex gap-2">
+          <TouchButton control="boost" label="Boost (hold)" icon={Zap} onControl={setControl} />
+          <button type="button" aria-label="Jump" className="touch-btn" onClick={() => worldRef.current?.jump()}>
+            <ChevronsUp className="size-6" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       <p className="sr-only" aria-live="polite">
@@ -262,14 +334,19 @@ export function ExploreWorld() {
             <button
               type="button"
               autoFocus
-              onClick={() => setStarted(true)}
+              onClick={() => {
+                setStarted(true);
+                ensureAudio();
+              }}
               className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-400 px-5 py-3 font-semibold text-slate-950 shadow-[0_0_24px_-6px] shadow-cyan-400/60 hover:bg-cyan-300"
             >
               Start driving
               <ArrowRight className="size-4" aria-hidden="true" />
             </button>
             <p className="mt-4 text-xs text-slate-400">
-              <span className="pointer-coarse:hidden">W A S D or arrow keys to drive · H to honk</span>
+              <span className="pointer-coarse:hidden">
+                W A S D / arrows to drive · Shift boost · Space jump · R reset · H honk · M mute
+              </span>
               <span className="hidden pointer-coarse:inline">Use the on-screen arrows to drive</span>
             </p>
             <Link href="/classic" className="mt-4 inline-block text-sm text-slate-300 underline underline-offset-4 hover:text-cyan-300">

@@ -1,3 +1,4 @@
+import * as CANNON from "cannon-es";
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
@@ -7,7 +8,15 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { profile } from "@/data/profile";
 
 export type ZoneId = "about" | "projects" | "experience" | "stack" | "contact";
-export type Control = "forward" | "back" | "left" | "right";
+export type Control = "forward" | "back" | "left" | "right" | "boost";
+
+/** Sound hooks the page can plug in once the visitor has interacted (browsers block audio before that). */
+export interface AudioHooks {
+  /** Called every frame: speed from 0 to 1, and whether the throttle is pressed. */
+  engine(speed: number, throttle: boolean): void;
+  /** Called on a hard bump, with strength from 0 to 1. */
+  impact(strength: number): void;
+}
 
 export interface Zone {
   id: ZoneId;
@@ -21,6 +30,11 @@ export interface WorldHandle {
   setControl(control: Control, active: boolean): void;
   /** Moves the rover onto a stop (used by the quick-jump buttons and deep links). */
   driveTo(id: ZoneId): void;
+  /** Hops the rover if its wheels are on the ground. */
+  jump(): void;
+  /** Puts the rover back on its wheels at the last safe spot. */
+  respawn(): void;
+  setAudio(audio: AudioHooks | null): void;
   dispose(): void;
 }
 
@@ -31,7 +45,8 @@ export interface WorldHandle {
 const WORLD_RADIUS = 56;
 const ZONE_RADIUS = 33;
 const PAD_RADIUS = 4.2;
-const PAD_HEIGHT = 0.15;
+// Pads sit almost flush with the ground so the physics terrain needs no extra step.
+const PAD_HEIGHT = 0.03;
 const ROAD_IN = 19.5;
 const ROAD_OUT = 25;
 const ROAD_MID = (ROAD_IN + ROAD_OUT) / 2;
@@ -146,17 +161,15 @@ const POINT_FRAGMENT = /* glsl */ `
 /* ------------------------------------------------------------------ */
 
 interface Rover {
+  /** Body model; its origin is at ground level under the centre of the car. */
   group: THREE.Group;
-  body: THREE.Group;
+  /** Wheel meshes, placed directly in the world by the physics each frame (FL, FR, RL, RR). */
   wheels: THREE.Mesh[];
-  frontPivots: THREE.Group[];
 }
 
 function buildRover(): Rover {
   const group = new THREE.Group();
-  group.rotation.order = "YXZ";
-  const body = new THREE.Group();
-  group.add(body);
+  const body = group;
 
   const paint = new THREE.MeshStandardMaterial({ color: 0x22d3ee, roughness: 0.32, metalness: 0.25 });
   const trim = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55 });
@@ -208,24 +221,13 @@ function buildRover(): Rover {
   hubGeo.rotateZ(Math.PI / 2);
 
   const wheels: THREE.Mesh[] = [];
-  const frontPivots: THREE.Group[] = [];
-  for (const [x, z] of [
-    [-1.0, 1.0],
-    [1.0, 1.0],
-    [-1.0, -1.0],
-    [1.0, -1.0],
-  ]) {
-    const pivot = new THREE.Group();
-    pivot.position.set(x, 0.46, z);
+  for (let i = 0; i < 4; i++) {
     const wheel = new THREE.Mesh(tyreGeo, tyre);
     wheel.add(new THREE.Mesh(hubGeo, hub));
     wheel.castShadow = true;
-    pivot.add(wheel);
-    group.add(pivot);
     wheels.push(wheel);
-    if (z > 0) frontPivots.push(pivot);
   }
-  return { group, body, wheels, frontPivots };
+  return { group, wheels };
 }
 
 /* ------------------------------------------------------------------ */
@@ -643,41 +645,192 @@ export function createWorld(
     placed++;
   }
 
-  /* Crates: light pushable boxes that hop, tumble and settle. */
-  interface Crate {
-    mesh: THREE.Mesh;
-    x: number;
-    z: number;
-    y: number;
-    vx: number;
-    vz: number;
-    vy: number;
-    spinX: number;
-    spinZ: number;
+
+  /* ---------------------------------------------------------------- */
+  /* Physics                                                           */
+  /* ---------------------------------------------------------------- */
+
+  const physics = new CANNON.World({ gravity: new CANNON.Vec3(0, -22, 0) });
+  physics.broadphase = new CANNON.SAPBroadphase(physics);
+  physics.allowSleep = true;
+  const groundMat = new CANNON.Material("ground");
+  const crateMatPhys = new CANNON.Material("crate");
+  physics.addContactMaterial(new CANNON.ContactMaterial(groundMat, crateMatPhys, { friction: 0.4, restitution: 0.15 }));
+  physics.addContactMaterial(new CANNON.ContactMaterial(crateMatPhys, crateMatPhys, { friction: 0.35, restitution: 0.1 }));
+
+  // Terrain as a heightfield that matches the visible ground (rotated so its local z is world up).
+  const HF_SIZE = 1;
+  const HF_COUNT = Math.ceil((groundSize - 4) / HF_SIZE) + 1;
+  const hfHalf = ((HF_COUNT - 1) * HF_SIZE) / 2;
+  const heights: number[][] = [];
+  for (let i = 0; i < HF_COUNT; i++) {
+    const row: number[] = [];
+    for (let j = 0; j < HF_COUNT; j++) row.push(terrainHeight(i * HF_SIZE - hfHalf, hfHalf - j * HF_SIZE));
+    heights.push(row);
   }
-  const CRATE_SIZE = 1.1;
-  const CRATE_R = 0.65;
-  const crateGeo = new RoundedBoxGeometry(CRATE_SIZE, CRATE_SIZE, CRATE_SIZE, 3, 0.12);
-  const crateMats = ZONES.map((z) => new THREE.MeshStandardMaterial({ color: z.color, roughness: 0.45 }));
-  const crates: Crate[] = [];
-  crateSpots.forEach(([cx, cz], ci) => {
-    for (let i = 0; i < 4; i++) {
-      const mesh = new THREE.Mesh(crateGeo, crateMats[(ci + i) % crateMats.length]);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      crates.push({
-        mesh,
-        x: cx + (i % 2) * 1.25 - 0.6,
-        z: cz + Math.floor(i / 2) * 1.25 - 0.6,
-        y: 0,
-        vx: 0,
-        vz: 0,
-        vy: 0,
-        spinX: 0,
-        spinZ: 0,
-      });
-      scene.add(mesh);
+  const terrainBody = new CANNON.Body({ mass: 0, material: groundMat });
+  terrainBody.addShape(new CANNON.Heightfield(heights, { elementSize: HF_SIZE }));
+  terrainBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+  terrainBody.position.set(-hfHalf, 0, hfHalf);
+  physics.addBody(terrainBody);
+
+  // Trees, rocks, sign posts and the plinth as solid upright cylinders.
+  for (const c of colliders) {
+    const body = new CANNON.Body({ mass: 0, material: groundMat });
+    body.addShape(new CANNON.Cylinder(c.r, c.r, 6, 10));
+    body.position.set(c.x, terrainHeight(c.x, c.z) + 2.5, c.z);
+    physics.addBody(body);
+  }
+
+  // Invisible wall just past the beach so the rover can't drive into the sea.
+  const WALL_SEGMENTS = 48;
+  for (let i = 0; i < WALL_SEGMENTS; i++) {
+    const a = (i / WALL_SEGMENTS) * Math.PI * 2;
+    const r = WORLD_RADIUS + 1.5;
+    const len = ((Math.PI * 2 * r) / WALL_SEGMENTS) * 1.05;
+    const body = new CANNON.Body({ mass: 0 });
+    body.addShape(new CANNON.Box(new CANNON.Vec3(len / 2, 3, 0.5)));
+    body.position.set(Math.sin(a) * r, 1, Math.cos(a) * r);
+    body.quaternion.setFromEuler(0, a, 0);
+    physics.addBody(body);
+  }
+
+  /* Ramps on the ring road: striped wedges you can launch off. */
+  const rampTexture = canvasTexture(256, 512, (ctx) => {
+    const stripe = 64;
+    for (let y = 0; y < 512 + stripe; y += stripe) {
+      ctx.fillStyle = (y / stripe) % 2 === 0 ? "#fbbf24" : "#1f2937";
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(256, y - 96);
+      ctx.lineTo(256, y - 96 + stripe);
+      ctx.lineTo(0, y + stripe);
+      ctx.fill();
     }
+  });
+  const rampTop = new THREE.MeshStandardMaterial({ map: rampTexture, roughness: 0.6 });
+  const rampSide = new THREE.MeshStandardMaterial({ color: 0x374151, roughness: 0.8 });
+  const RAMP = { width: 4.2, length: 5.5, thick: 0.4, pitch: 0.24 };
+  for (const a of [1.3, 3.9]) {
+    const x = Math.sin(a) * ROAD_MID;
+    const z = Math.cos(a) * ROAD_MID;
+    // Rises in the anticlockwise driving direction along the ring.
+    const yaw = a + Math.PI / 2;
+    const y = (RAMP.length / 2) * Math.sin(RAMP.pitch) - (RAMP.thick / 2) * Math.cos(RAMP.pitch);
+    const quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-RAMP.pitch, yaw, 0, "YXZ"));
+
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(RAMP.width, RAMP.thick, RAMP.length), [
+      rampSide,
+      rampSide,
+      rampTop,
+      rampSide,
+      rampSide,
+      rampSide,
+    ]);
+    mesh.position.set(x, y, z);
+    mesh.quaternion.copy(quat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+
+    const body = new CANNON.Body({ mass: 0, material: groundMat });
+    body.addShape(new CANNON.Box(new CANNON.Vec3(RAMP.width / 2, RAMP.thick / 2, RAMP.length / 2)));
+    body.position.set(x, y, z);
+    body.quaternion.set(quat.x, quat.y, quat.z, quat.w);
+    physics.addBody(body);
+  }
+
+  /* Crates: stacked physics boxes that topple and tumble. */
+  const CRATE_HALF = 0.55;
+  const crateGeo = new RoundedBoxGeometry(CRATE_HALF * 2, CRATE_HALF * 2, CRATE_HALF * 2, 3, 0.12);
+  const crateMats = ZONES.map((z) => new THREE.MeshStandardMaterial({ color: z.color, roughness: 0.45 }));
+  const crates: Array<{ mesh: THREE.Mesh; body: CANNON.Body }> = [];
+  crateSpots.forEach(([cx, cz], ci) => {
+    // A small pyramid: three on the bottom, two in the middle, one on top.
+    const rows = [3, 2, 1];
+    let n = 0;
+    rows.forEach((count, level) => {
+      for (let i = 0; i < count; i++) {
+        const x = cx + (i - (count - 1) / 2) * (CRATE_HALF * 2 + 0.04);
+        const y = terrainHeight(cx, cz) + CRATE_HALF + level * (CRATE_HALF * 2 + 0.02) + 0.02;
+        const body = new CANNON.Body({
+          mass: 6,
+          material: crateMatPhys,
+          shape: new CANNON.Box(new CANNON.Vec3(CRATE_HALF, CRATE_HALF, CRATE_HALF)),
+          position: new CANNON.Vec3(x, y, cz),
+          linearDamping: 0.1,
+          angularDamping: 0.2,
+          sleepSpeedLimit: 0.3,
+          sleepTimeLimit: 0.5,
+        });
+        physics.addBody(body);
+        const mesh = new THREE.Mesh(crateGeo, crateMats[(ci + n++) % crateMats.length]);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        scene.add(mesh);
+        crates.push({ mesh, body });
+      }
+    });
+  });
+
+  /* Rover: a raycast vehicle with four suspended wheels. */
+  const rover = buildRover();
+  scene.add(rover.group);
+  rover.wheels.forEach((w) => scene.add(w));
+
+  // The body origin is the centre of mass; the model's origin sits this far below it.
+  const MODEL_DROP = 0.86;
+  const chassis = new CANNON.Body({ mass: 150, angularDamping: 0.45, linearDamping: 0.05, allowSleep: false });
+  chassis.addShape(new CANNON.Box(new CANNON.Vec3(0.9, 0.35, 1.5)), new CANNON.Vec3(0, 0.2, 0));
+  physics.addBody(chassis);
+
+  const vehicle = new CANNON.RaycastVehicle({ chassisBody: chassis, indexRightAxis: 0, indexUpAxis: 1, indexForwardAxis: 2 });
+  for (const [x, z] of [
+    [-0.95, 1.0],
+    [0.95, 1.0],
+    [-0.95, -1.0],
+    [0.95, -1.0],
+  ]) {
+    vehicle.addWheel({
+      radius: 0.46,
+      directionLocal: new CANNON.Vec3(0, -1, 0),
+      suspensionStiffness: 30,
+      suspensionRestLength: 0.4,
+      frictionSlip: 3.6,
+      dampingRelaxation: 2.3,
+      dampingCompression: 4.4,
+      maxSuspensionForce: 100000,
+      rollInfluence: 0.04,
+      axleLocal: new CANNON.Vec3(-1, 0, 0),
+      chassisConnectionPointLocal: new CANNON.Vec3(x, 0, z),
+      maxSuspensionTravel: 0.35,
+      customSlidingRotationalSpeed: -30,
+      useCustomSlidingRotationalSpeed: true,
+    });
+  }
+  vehicle.addToWorld(physics);
+
+  const controls: Record<Control, boolean> = { forward: false, back: false, left: false, right: false, boost: false };
+  let audio: AudioHooks | null = null;
+  let currentZone: ZoneId | null = null;
+  let steering = 0;
+  let upsideDownFor = 0;
+  let safeTimer = 0;
+  let jumpCooldown = 0;
+  const lastSafe = { x: SPAWN.x, z: SPAWN.z, heading: Math.PI };
+
+  function place(x: number, z: number, heading: number) {
+    chassis.position.set(x, terrainHeight(x, z) + 1.6, z);
+    chassis.quaternion.setFromEuler(0, heading, 0);
+    chassis.velocity.setZero();
+    chassis.angularVelocity.setZero();
+    steering = 0;
+  }
+  place(SPAWN.x, SPAWN.z, Math.PI);
+
+  chassis.addEventListener("collide", (event: { contact: CANNON.ContactEquation }) => {
+    const v = Math.abs(event.contact.getImpactVelocityAlongNormal());
+    if (v > 3.5) audio?.impact(Math.min(1, v / 14));
   });
 
   /* Particles: dust behind the wheels and drifting fireflies. */
@@ -710,6 +863,34 @@ export function createWorld(
   scene.add(dust);
   let dustCursor = 0;
   let dustTimer = 0;
+
+  function emitDust(dt: number, speed: number, fx: number, fz: number) {
+    dustTimer += dt;
+    const interval = controls.boost ? 0.015 : 0.03;
+    while (Math.abs(speed) > 4 && dustTimer > interval) {
+      dustTimer -= interval;
+      for (const w of [2, 3]) {
+        const info = vehicle.wheelInfos[w];
+        if (!info.isInContact) continue;
+        const hit = info.raycastResult.hitPointWorld;
+        const i = dustCursor;
+        dustCursor = (dustCursor + 1) % DUST;
+        dustPos.set([hit.x, hit.y + 0.15, hit.z], i * 3);
+        dustVel.set([(Math.random() - 0.5) * 1.2 - fx * 1.5, 0.8 + Math.random() * 0.8, (Math.random() - 0.5) * 1.2 - fz * 1.5], i * 3);
+        dustAge[i] = 0;
+      }
+    }
+    if (Math.abs(speed) <= 4) dustTimer = 0;
+    for (let i = 0; i < DUST; i++) {
+      if (dustAge[i] >= 1) continue;
+      dustAge[i] = Math.min(1, dustAge[i] + dt * 1.4);
+      dustPos[i * 3] += dustVel[i * 3] * dt;
+      dustPos[i * 3 + 1] += dustVel[i * 3 + 1] * dt;
+      dustPos[i * 3 + 2] += dustVel[i * 3 + 2] * dt;
+    }
+    dustGeo.attributes.position.needsUpdate = true;
+    dustGeo.attributes.aAge.needsUpdate = true;
+  }
 
   const FLIES = lowPower ? 40 : 80;
   const flyPos = new Float32Array(FLIES * 3);
@@ -758,233 +939,121 @@ export function createWorld(
   flies.frustumCulled = false;
   scene.add(flies);
 
-  /* Rover and driving state. */
-  const rover = buildRover();
-  scene.add(rover.group);
-  const state = { x: SPAWN.x, z: SPAWN.z, heading: Math.PI, speed: 0, prevSpeed: 0, pitch: 0, roll: 0 };
-  const controls: Record<Control, boolean> = { forward: false, back: false, left: false, right: false };
-  let currentZone: ZoneId | null = null;
+  /* ---------------------------------------------------------------- */
+  /* Frame update                                                      */
+  /* ---------------------------------------------------------------- */
 
   // Start high above the island and swoop down to the rover.
   camera.position.set(0, 55, 70);
   const lookTarget = new THREE.Vector3(SPAWN.x, 0, SPAWN.z);
   const desired = new THREE.Vector3();
   const focus = new THREE.Vector3();
+  const forward = new CANNON.Vec3();
+  const upVec = new CANNON.Vec3();
+  const LOCAL_FORWARD = new CANNON.Vec3(0, 0, 1);
+  const LOCAL_UP = new CANNON.Vec3(0, 1, 0);
+  const DROP = new CANNON.Vec3(0, -MODEL_DROP, 0);
+  const dropWorld = new CANNON.Vec3();
 
-  function groundAt(x: number, z: number): number {
-    const onPad = ZONES.some((zone) => Math.hypot(x - zone.x, z - zone.z) < PAD_RADIUS);
-    return onPad ? PAD_HEIGHT : terrainHeight(x, z);
-  }
-
-  const RIGHT_ANGLE = Math.PI / 2;
-  function stepCrates(dt: number, roverVX: number, roverVZ: number) {
-    for (const c of crates) {
-      const dx = c.x - state.x;
-      const dz = c.z - state.z;
-      const d = Math.hypot(dx, dz);
-      const min = 1.35 + CRATE_R;
-      if (d < min && d > 0.0001) {
-        const nx = dx / d;
-        const nz = dz / d;
-        c.x = state.x + nx * min;
-        c.z = state.z + nz * min;
-        const closing = roverVX * nx + roverVZ * nz;
-        if (closing > 0) {
-          c.vx += nx * closing * 1.2 + roverVX * 0.25;
-          c.vz += nz * closing * 1.2 + roverVZ * 0.25;
-          if (c.y === 0) c.vy = Math.min(7, closing * 0.45);
-          c.spinX += (Math.random() - 0.5) * closing * 1.5;
-          c.spinZ += (Math.random() - 0.5) * closing * 1.5;
-          state.speed *= 0.9;
-        }
-      }
-    }
-
-    for (let i = 0; i < crates.length; i++) {
-      for (let j = i + 1; j < crates.length; j++) {
-        const a = crates[i];
-        const b = crates[j];
-        const dx = b.x - a.x;
-        const dz = b.z - a.z;
-        const d = Math.hypot(dx, dz);
-        const min = CRATE_R * 2;
-        if (d < min && d > 0.0001) {
-          const nx = dx / d;
-          const nz = dz / d;
-          const overlap = (min - d) / 2;
-          a.x -= nx * overlap;
-          a.z -= nz * overlap;
-          b.x += nx * overlap;
-          b.z += nz * overlap;
-          const rel = (a.vx - b.vx) * nx + (a.vz - b.vz) * nz;
-          if (rel > 0) {
-            a.vx -= nx * rel * 0.9;
-            a.vz -= nz * rel * 0.9;
-            b.vx += nx * rel * 0.9;
-            b.vz += nz * rel * 0.9;
-          }
-        }
-      }
-    }
-
-    for (const c of crates) {
-      c.x += c.vx * dt;
-      c.z += c.vz * dt;
-      c.vy -= 22 * dt;
-      c.y += c.vy * dt;
-      if (c.y <= 0) {
-        c.y = 0;
-        c.vy = Math.abs(c.vy) > 2 ? -c.vy * 0.3 : 0;
-        const f = Math.min(1, 3.5 * dt);
-        c.vx -= c.vx * f;
-        c.vz -= c.vz * f;
-        c.spinX -= c.spinX * f * 1.5;
-        c.spinZ -= c.spinZ * f * 1.5;
-      }
-      for (const o of colliders) {
-        const dx = c.x - o.x;
-        const dz = c.z - o.z;
-        const d = Math.hypot(dx, dz);
-        const min = o.r + CRATE_R;
-        if (d < min && d > 0.0001) {
-          const nx = dx / d;
-          const nz = dz / d;
-          c.x = o.x + nx * min;
-          c.z = o.z + nz * min;
-          const vn = c.vx * nx + c.vz * nz;
-          if (vn < 0) {
-            c.vx -= 1.5 * vn * nx;
-            c.vz -= 1.5 * vn * nz;
-          }
-        }
-      }
-      const r = Math.hypot(c.x, c.z);
-      if (r > WORLD_RADIUS) {
-        c.x *= WORLD_RADIUS / r;
-        c.z *= WORLD_RADIUS / r;
-        c.vx *= -0.4;
-        c.vz *= -0.4;
-      }
-      const rot = c.mesh.rotation;
-      rot.x += c.spinX * dt;
-      rot.z += c.spinZ * dt;
-      if (c.y === 0 && Math.abs(c.spinX) + Math.abs(c.spinZ) < 0.5) {
-        rot.x = THREE.MathUtils.lerp(rot.x, Math.round(rot.x / RIGHT_ANGLE) * RIGHT_ANGLE, Math.min(1, 8 * dt));
-        rot.z = THREE.MathUtils.lerp(rot.z, Math.round(rot.z / RIGHT_ANGLE) * RIGHT_ANGLE, Math.min(1, 8 * dt));
-      }
-      c.mesh.position.set(c.x, groundAt(c.x, c.z) + c.y + CRATE_SIZE / 2, c.z);
-    }
-  }
-
-  function emitDust(dt: number, fx: number, fz: number, lx: number, lz: number) {
-    dustTimer += dt;
-    const moving = Math.abs(state.speed) > 4;
-    while (moving && dustTimer > 0.03) {
-      dustTimer -= 0.03;
-      for (const side of [-1, 1]) {
-        const i = dustCursor;
-        dustCursor = (dustCursor + 1) % DUST;
-        const x = state.x - fx * 1.3 + lx * side * 0.95;
-        const z = state.z - fz * 1.3 + lz * side * 0.95;
-        dustPos.set([x, groundAt(x, z) + 0.2, z], i * 3);
-        dustVel.set([(Math.random() - 0.5) * 1.2 - fx * 1.5, 0.8 + Math.random() * 0.8, (Math.random() - 0.5) * 1.2 - fz * 1.5], i * 3);
-        dustAge[i] = 0;
-      }
-    }
-    if (!moving) dustTimer = 0;
-    for (let i = 0; i < DUST; i++) {
-      if (dustAge[i] >= 1) continue;
-      dustAge[i] = Math.min(1, dustAge[i] + dt * 1.4);
-      dustPos[i * 3] += dustVel[i * 3] * dt;
-      dustPos[i * 3 + 1] += dustVel[i * 3 + 1] * dt;
-      dustPos[i * 3 + 2] += dustVel[i * 3 + 2] * dt;
-    }
-    dustGeo.attributes.position.needsUpdate = true;
-    dustGeo.attributes.aAge.needsUpdate = true;
-  }
+  const ENGINE = 420;
+  const MAX_SPEED = 17;
+  const BOOST_SPEED = 26;
+  const MAX_REVERSE = 7;
 
   function step(dt: number, elapsed: number) {
-    const ACCEL = 20;
-    const BRAKE = 34;
-    const MAX_SPEED = 18;
-    const MAX_REVERSE = -7;
+    chassis.quaternion.vmult(LOCAL_FORWARD, forward);
+    chassis.quaternion.vmult(LOCAL_UP, upVec);
+    const forwardSpeed = chassis.velocity.dot(forward);
+    const grounded = vehicle.wheelInfos.some((w) => w.isInContact);
 
-    if (controls.forward) state.speed += (state.speed < 0 ? BRAKE : ACCEL) * dt;
-    if (controls.back) state.speed -= (state.speed > 0 ? BRAKE : ACCEL) * dt;
-    if (!controls.forward && !controls.back) state.speed -= state.speed * Math.min(1, 2.2 * dt);
-    // Gravity on slopes: slower uphill, faster downhill.
-    state.speed -= Math.sin(state.pitch) * 9 * dt;
-    state.speed = THREE.MathUtils.clamp(state.speed, MAX_REVERSE, MAX_SPEED);
-
-    const steer = (controls.left ? 1 : 0) - (controls.right ? 1 : 0);
-    const grip = THREE.MathUtils.clamp(state.speed / 6, -1, 1);
-    state.heading += steer * 2.3 * grip * dt;
-
-    const fx = Math.sin(state.heading);
-    const fz = Math.cos(state.heading);
-    const lx = Math.cos(state.heading);
-    const lz = -Math.sin(state.heading);
-    state.x += fx * state.speed * dt;
-    state.z += fz * state.speed * dt;
-
-    const dist = Math.hypot(state.x, state.z);
-    if (dist > WORLD_RADIUS - 1) {
-      state.x *= (WORLD_RADIUS - 1) / dist;
-      state.z *= (WORLD_RADIUS - 1) / dist;
-      state.speed *= 0.4;
+    // Throttle, reverse and brakes.
+    const cap = controls.boost ? BOOST_SPEED : MAX_SPEED;
+    let force = 0;
+    let brake = 0;
+    if (controls.forward) {
+      if (forwardSpeed < -1) brake = 10;
+      else if (forwardSpeed < cap) force = -ENGINE * (controls.boost ? 1.7 : 1);
+    } else if (controls.back) {
+      if (forwardSpeed > 1) brake = 10;
+      else if (forwardSpeed > -MAX_REVERSE) force = ENGINE * 0.7;
+    } else {
+      brake = 0.8; // rolling resistance
     }
-    for (const c of colliders) {
-      const dx = state.x - c.x;
-      const dz = state.z - c.z;
-      const d = Math.hypot(dx, dz);
-      const min = c.r + 1.25;
-      if (d < min && d > 0.0001) {
-        state.x = c.x + (dx / d) * min;
-        state.z = c.z + (dz / d) * min;
-        state.speed *= 0.6;
-      }
+    for (let i = 0; i < 4; i++) {
+      vehicle.applyEngineForce(force, i);
+      vehicle.setBrake(brake, i);
     }
 
-    stepCrates(dt, fx * state.speed, fz * state.speed);
+    // Steering: smoothed, and gentler at speed.
+    const steerInput = (controls.left ? 1 : 0) - (controls.right ? 1 : 0);
+    const steerTarget = steerInput * 0.55 * (1 - Math.min(0.55, Math.abs(forwardSpeed) / 40));
+    steering = THREE.MathUtils.lerp(steering, steerTarget, Math.min(1, 10 * dt));
+    vehicle.setSteeringValue(steering, 0);
+    vehicle.setSteeringValue(steering, 1);
 
-    // Follow the ground: height plus pitch and roll from samples around the rover.
-    const hf = groundAt(state.x + fx * 1.3, state.z + fz * 1.3);
-    const hb = groundAt(state.x - fx * 1.3, state.z - fz * 1.3);
-    const hl = groundAt(state.x + lx * 0.95, state.z + lz * 0.95);
-    const hr = groundAt(state.x - lx * 0.95, state.z - lz * 0.95);
-    const k = Math.min(1, 10 * dt);
-    state.pitch = THREE.MathUtils.lerp(state.pitch, Math.atan2(hf - hb, 2.6), k);
-    state.roll = THREE.MathUtils.lerp(state.roll, Math.atan2(hl - hr, 1.9), k);
-    rover.group.position.set(state.x, (hf + hb + hl + hr) / 4, state.z);
-    rover.group.rotation.set(-state.pitch, state.heading, state.roll);
+    // Keep the car upright-ish in the air so jumps land on the wheels.
+    if (!grounded) {
+      chassis.angularVelocity.x *= 0.98;
+      chassis.angularVelocity.z *= 0.98;
+    }
 
-    // Suspension: nose lifts when accelerating, dips when braking; body leans out of turns.
-    const accel = (state.speed - state.prevSpeed) / Math.max(dt, 0.001);
-    state.prevSpeed = state.speed;
-    const motion = options.reducedMotion ? 0 : 1;
-    rover.body.rotation.x = THREE.MathUtils.lerp(
-      rover.body.rotation.x,
-      THREE.MathUtils.clamp(-accel * 0.004, -0.07, 0.09) * motion,
-      Math.min(1, 6 * dt),
-    );
-    rover.body.rotation.z = THREE.MathUtils.lerp(rover.body.rotation.z, steer * grip * 0.07 * motion, Math.min(1, 6 * dt));
-    rover.body.position.y = Math.abs(state.speed) > 1 ? Math.sin(elapsed * 22) * 0.018 * motion : 0;
-    for (const wheel of rover.wheels) wheel.rotation.x += (state.speed * dt) / 0.46;
-    for (const pivot of rover.frontPivots) pivot.rotation.y = THREE.MathUtils.lerp(pivot.rotation.y, steer * 0.45, Math.min(1, 10 * dt));
+    physics.step(1 / 60, dt, 4);
+    jumpCooldown = Math.max(0, jumpCooldown - dt);
 
-    if (!options.reducedMotion) emitDust(dt, fx, fz, lx, lz);
+    // Auto-reset when flipped for a while, or if the rover somehow leaves the island.
+    upsideDownFor = upVec.y < 0.3 ? upsideDownFor + dt : 0;
+    const r = Math.hypot(chassis.position.x, chassis.position.z);
+    if (upsideDownFor > 1.8 || chassis.position.y < -4 || r > WORLD_RADIUS + 6) respawn();
 
-    // Camera: chase from a fixed angle, pulling back a little with speed and looking ahead.
-    const zoom = 1 + (Math.abs(state.speed) / MAX_SPEED) * 0.22;
-    desired.set(state.x + cameraOffset.x * zoom, rover.group.position.y + cameraOffset.y * zoom, state.z + cameraOffset.z * zoom);
+    // Remember the last good spot: upright, on all four wheels, on land.
+    safeTimer += dt;
+    if (safeTimer > 1 && upVec.y > 0.9 && vehicle.wheelInfos.every((w) => w.isInContact) && r < WORLD_RADIUS - 3) {
+      safeTimer = 0;
+      lastSafe.x = chassis.position.x;
+      lastSafe.z = chassis.position.z;
+      lastSafe.heading = Math.atan2(forward.x, forward.z);
+    }
+
+    // Sync visuals with physics.
+    chassis.quaternion.vmult(DROP, dropWorld);
+    rover.group.position.set(chassis.position.x + dropWorld.x, chassis.position.y + dropWorld.y, chassis.position.z + dropWorld.z);
+    rover.group.quaternion.set(chassis.quaternion.x, chassis.quaternion.y, chassis.quaternion.z, chassis.quaternion.w);
+    for (let i = 0; i < 4; i++) {
+      vehicle.updateWheelTransform(i);
+      const t = vehicle.wheelInfos[i].worldTransform;
+      rover.wheels[i].position.set(t.position.x, t.position.y, t.position.z);
+      rover.wheels[i].quaternion.set(t.quaternion.x, t.quaternion.y, t.quaternion.z, t.quaternion.w);
+    }
+    for (const c of crates) {
+      c.mesh.position.set(c.body.position.x, c.body.position.y, c.body.position.z);
+      c.mesh.quaternion.set(c.body.quaternion.x, c.body.quaternion.y, c.body.quaternion.z, c.body.quaternion.w);
+    }
+
+    // Heading on the ground plane, for the camera and dust.
+    const flatLen = Math.hypot(forward.x, forward.z) || 1;
+    const fx = forward.x / flatLen;
+    const fz = forward.z / flatLen;
+    if (!options.reducedMotion) emitDust(dt, grounded ? forwardSpeed : 0, fx, fz);
+
+    // Camera: chase from a fixed angle, pulling back with speed and widening during boost.
+    const px = chassis.position.x;
+    const pz = chassis.position.z;
+    const py = rover.group.position.y;
+    const zoom = 1 + (Math.abs(forwardSpeed) / BOOST_SPEED) * 0.25;
+    desired.set(px + cameraOffset.x * zoom, py + cameraOffset.y * zoom, pz + cameraOffset.z * zoom);
     camera.position.lerp(desired, Math.min(1, 2.6 * dt));
-    focus.set(state.x + fx * state.speed * 0.3, rover.group.position.y, state.z + fz * state.speed * 0.3);
+    focus.set(px + chassis.velocity.x * 0.3, py, pz + chassis.velocity.z * 0.3);
     lookTarget.lerp(focus, Math.min(1, 5 * dt));
     camera.lookAt(lookTarget);
+    const fovTarget = controls.boost && controls.forward && !options.reducedMotion ? 46 : 38;
+    if (Math.abs(camera.fov - fovTarget) > 0.05) {
+      camera.fov = THREE.MathUtils.lerp(camera.fov, fovTarget, Math.min(1, 4 * dt));
+      camera.updateProjectionMatrix();
+    }
     sky.position.copy(camera.position);
 
     // Keep the shadow map centred on the rover for crisp shadows.
-    sun.target.position.set(state.x, 0, state.z);
+    sun.target.position.set(px, 0, pz);
     sun.position.copy(sun.target.position).add(sunOffset);
 
     if (!options.reducedMotion) {
@@ -997,12 +1066,19 @@ export function createWorld(
     waterUniforms.uTime.value = elapsed;
     flyMat.uniforms.uTime.value = elapsed;
 
-    const zone = ZONES.find((z) => Math.hypot(state.x - z.x, state.z - z.z) < PAD_RADIUS) ?? null;
+    audio?.engine(Math.min(1, Math.abs(forwardSpeed) / BOOST_SPEED), controls.forward || controls.back);
+
+    const zone = ZONES.find((z) => Math.hypot(px - z.x, pz - z.z) < PAD_RADIUS) ?? null;
     const zoneId = zone ? zone.id : null;
     if (zoneId !== currentZone) {
       currentZone = zoneId;
       onZoneChange(zoneId);
     }
+  }
+
+  function respawn() {
+    upsideDownFor = 0;
+    place(lastSafe.x, lastSafe.z, lastSafe.heading);
   }
 
   /* Rendering: bloom on capable screens, plain render elsewhere. */
@@ -1048,11 +1124,16 @@ export function createWorld(
     driveTo(id) {
       const zone = ZONES.find((z) => z.id === id);
       if (!zone) return;
-      state.x = zone.x;
-      state.z = zone.z;
-      state.speed = 0;
-      state.prevSpeed = 0;
-      state.heading = Math.atan2(-zone.x, -zone.z);
+      place(zone.x, zone.z, Math.atan2(-zone.x, -zone.z));
+    },
+    jump() {
+      if (jumpCooldown > 0 || !vehicle.wheelInfos.some((w) => w.isInContact)) return;
+      jumpCooldown = 0.8;
+      chassis.applyImpulse(new CANNON.Vec3(0, chassis.mass * 9, 0));
+    },
+    respawn,
+    setAudio(next) {
+      audio = next;
     },
     dispose() {
       renderer.setAnimationLoop(null);

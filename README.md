@@ -55,7 +55,7 @@ lib/
 
 ## 3D homepage
 
-The homepage is an original 3D island built with Three.js. After the start screen, drive a rover with WASD or the arrow keys (on-screen buttons on touch screens), press H to honk, knock the crates around, and park on a glowing pad to open that section. The quick-jump buttons and deep links such as `/#projects` take you straight to a stop. The regular site is at `/classic`, and old `/explore` links redirect to `/`. Its panels read from the same `data/` files as the main site, so there is nothing extra to update. Stop positions, colours and scenery live in `components/explore/scene.ts`.
+The homepage is an original 3D island built with Three.js, with real physics from cannon-es: a rover with sprung suspension on terrain that matches the visible hills, stacked crates that topple, and ramps on the ring road. Controls: WASD or arrow keys to drive, Shift to boost, Space to jump, R to reset, H to honk, M to mute (on-screen buttons on touch screens). Sounds are synthesised with Web Audio, so there are no audio files. Park on a glowing pad to open that section. The quick-jump buttons and deep links such as `/#projects` take you straight to a stop. The regular site is at `/classic`, and old `/explore` links redirect to `/`. Its panels read from the same `data/` files as the main site, so there is nothing extra to update. Stop positions, colours and scenery live in `components/explore/scene.ts`.
 
 ## Customizing
 

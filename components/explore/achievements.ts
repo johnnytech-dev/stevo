@@ -8,6 +8,8 @@ export type AchievementId =
   | "jump"
   | "big-air"
   | "boost"
+  | "brake"
+  | "map"
   | "crate"
   | "lap"
   | "time-5"
@@ -30,6 +32,8 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: "jump", title: "Hop", description: "Make the rover jump." },
   { id: "big-air", title: "Big air", description: "Stay in the air for over a second (try a ramp)." },
   { id: "boost", title: "Full throttle", description: "Use boost." },
+  { id: "brake", title: "Easy does it", description: "Use the brake (B or Ctrl, or X on a gamepad)." },
+  { id: "map", title: "Cartographer", description: "Open the map (M)." },
   { id: "crate", title: "Crate crasher", description: "Knock into a crate stack." },
   { id: "lap", title: "Lap complete", description: "Finish a lap of the circuit." },
   { id: "time-5", title: "Explorer", description: "Spend 5 minutes on the island." },
@@ -53,6 +57,17 @@ export const CAR_COLORS: CarColor[] = [
   { id: "white", label: "Pearl", hex: 0xf1f5f9, unlockedBy: "time-15" },
 ];
 
+/** Cosmetic effect reward: a glowing trail behind the car, in its paint colour. */
+export const TRAIL_REWARD = {
+  label: "Glow trail",
+  description: "A soft glowing trail behind the car, in its paint colour.",
+  unlockedBy: "time-5" as AchievementId,
+};
+
+export function isTrailUnlocked(progress: Progress): boolean {
+  return !!progress.unlocked[TRAIL_REWARD.unlockedBy];
+}
+
 export interface Progress {
   /** Achievement id → ISO date it was unlocked. */
   unlocked: Partial<Record<AchievementId, string>>;
@@ -73,6 +88,8 @@ export function loadProgress(): Progress {
 export function saveProgress(progress: Progress): void {
   writeStore(KEY, progress);
 }
+
+export const EMPTY_PROGRESS: Progress = { unlocked: {}, seconds: 0 };
 
 export function isColorUnlocked(color: CarColor, progress: Progress): boolean {
   return color.unlockedBy === null || !!progress.unlocked[color.unlockedBy];

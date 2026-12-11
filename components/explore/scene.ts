@@ -89,6 +89,13 @@ export interface WorldHandle {
   hitTestRover(clientX: number, clientY: number): boolean;
   getState(): WorldState;
   setCarColor(color: number): void;
+  /** Name of the graphics API in use, for the Options panel (e.g. "WebGL 2"). */
+  getRendererName(): string;
+  /**
+   * Pixels of the screen covered by side panels. The view slides towards the free part of the
+   * screen so the rover and the stop's sign aren't hidden behind a panel.
+   */
+  setViewInset(left: number, right: number): void;
   /** Runs a callback every frame; returns a function that removes it. */
   addFrameHook(hook: FrameHook): () => void;
   /** Adds an object to the 3D scene (for add-on modules). */
@@ -1077,6 +1084,11 @@ export function createWorld(
   const squash = { offset: 0, velocity: 0 };
   let frameShift = 0;
   let narrow = false;
+  let viewW = 1;
+  let viewH = 1;
+  /** Target and current horizontal view shift in CSS pixels (positive moves the scene left). */
+  let viewShiftTarget = 0;
+  let viewShift = 0;
 
   /** A ring of dust when the rover lands. */
   function burstDust(strength: number) {
@@ -1252,6 +1264,15 @@ export function createWorld(
     );
     lookTarget.lerp(focus, Math.min(1, 5 * dt));
     camera.lookAt(lookTarget);
+    // Slide the view away from side panels (eased, or instant with reduced motion).
+    if (viewShift !== viewShiftTarget) {
+      viewShift = options.reducedMotion
+        ? viewShiftTarget
+        : THREE.MathUtils.lerp(viewShift, viewShiftTarget, Math.min(1, 4 * dt));
+      if (Math.abs(viewShift - viewShiftTarget) < 0.5) viewShift = viewShiftTarget;
+      if (Math.abs(viewShift) < 0.5) camera.clearViewOffset();
+      else camera.setViewOffset(viewW, viewH, viewShift, 0, viewW, viewH);
+    }
     const fovTarget = controls.boost && controls.forward && !options.reducedMotion ? 46 : 38;
     if (Math.abs(camera.fov - fovTarget) > 0.05) {
       camera.fov = THREE.MathUtils.lerp(camera.fov, fovTarget, Math.min(1, 4 * dt));
@@ -1402,6 +1423,8 @@ export function createWorld(
     const parent = canvas.parentElement;
     if (!parent) return;
     const { clientWidth: w, clientHeight: h } = parent;
+    viewW = w;
+    viewH = h;
     renderer.setSize(w, h, false);
     composer?.setSize(w, h);
     bloom?.resolution.set(w, h);
@@ -1499,6 +1522,12 @@ export function createWorld(
     getState: () => readState(),
     setCarColor(color) {
       rover.paint.color.setHex(color);
+    },
+    getRendererName() {
+      return renderer.capabilities.isWebGL2 ? "WebGL 2" : "WebGL";
+    },
+    setViewInset(left, right) {
+      viewShiftTarget = (right - left) / 2;
     },
     addFrameHook(hook) {
       frameHooks.add(hook);

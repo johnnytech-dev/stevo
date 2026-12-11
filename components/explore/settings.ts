@@ -7,9 +7,19 @@ export interface Settings {
   muted: boolean;
   /** Id of the chosen car colour (see achievements.ts). */
   carColor: string;
+  /** Show the glowing trail reward (only once it is unlocked). */
+  trail: boolean;
+  /** Gamepad: swap the triggers (RT accelerates, LT reverses). */
+  swapTriggers: boolean;
 }
 
-export const DEFAULT_SETTINGS: Settings = { quality: "auto", muted: false, carColor: "default" };
+export const DEFAULT_SETTINGS: Settings = {
+  quality: "auto",
+  muted: false,
+  carColor: "default",
+  trail: true,
+  swapTriggers: false,
+};
 
 const KEY = "ojs-explore-settings-v1";
 
@@ -40,6 +50,8 @@ export function loadSettings(): Settings {
     quality: qualities.includes(s.quality) ? s.quality : "auto",
     muted: s.muted === true,
     carColor: typeof s.carColor === "string" ? s.carColor : "default",
+    trail: s.trail !== false,
+    swapTriggers: s.swapTriggers === true,
   };
 }
 

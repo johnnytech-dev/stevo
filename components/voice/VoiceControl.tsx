@@ -97,7 +97,7 @@ export function VoiceControl({ onAction, onAsk, onStart, buttonClassName }: Voic
 
       {/* Status pill: fixed to the viewport so it sits above the bottom controls. */}
       <div
-        className="pointer-events-none fixed inset-x-0 bottom-[15.5rem] z-20 flex justify-center px-4 pointer-fine:bottom-36"
+        className="pointer-events-none fixed inset-x-0 bottom-[19.5rem] z-20 flex justify-center px-4 pointer-fine:bottom-52"
         aria-live="polite"
       >
         {status.kind !== "idle" ? (

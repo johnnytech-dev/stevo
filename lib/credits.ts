@@ -50,7 +50,7 @@ export function getLibraryCredits(): LibraryCredit[] {
       credits.push({
         name,
         version: typeof meta?.version === "string" ? meta.version : range,
-        license: typeof meta?.license === "string" ? meta.license : "see package",
+        license: typeof meta?.license === "string" ? meta.license : "",
         repository: repoUrl(meta?.repository),
         homepage: typeof meta?.homepage === "string" && /^https?:\/\//.test(meta.homepage) ? meta.homepage : null,
         dev,

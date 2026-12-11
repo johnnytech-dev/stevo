@@ -5,3 +5,4 @@
 export { createWorld } from "./scene";
 export { createGuide } from "./guide";
 export { createCircuit } from "./circuit";
+export { createGlowTrail } from "./glowTrail";

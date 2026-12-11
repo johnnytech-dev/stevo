@@ -1,17 +1,19 @@
 "use client";
 
-import { ChevronRight, Gamepad2, Info, LifeBuoy, MapIcon, RotateCcw, Trophy, Volume2, VolumeX } from "lucide-react";
+import { ChevronRight, Flag, Gamepad2, Info, LifeBuoy, MapIcon, Monitor, RotateCcw, Trophy, Volume2, VolumeX } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import type { Quality } from "./scene";
 import type { Settings } from "./settings";
 
-export type PanelId = "options" | "controls" | "map" | "progress" | "credits";
+export type PanelId = "home" | "options" | "controls" | "map" | "achievements" | "circuit" | "credits" | "pause";
 
 interface OptionsMenuProps {
   settings: Settings;
   /** The level actually in use (resolves "auto"). */
   activeQuality: Quality;
+  /** Graphics API in use, e.g. "WebGL 2" (null until the world has loaded). */
+  rendererName: string | null;
   muted: boolean;
   onToggleMute: () => void;
   onQuality: (quality: Settings["quality"]) => void;
@@ -42,6 +44,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 export function OptionsMenu({
   settings,
   activeQuality,
+  rendererName,
   muted,
   onToggleMute,
   onQuality,
@@ -59,7 +62,7 @@ export function OptionsMenu({
             <Volume2 className="size-5 text-cyan-300" aria-hidden="true" />
           )}
           <span className="flex-1">Sound {muted ? "off" : "on"}</span>
-          <kbd className="rounded border border-slate-700 px-1.5 font-mono text-xs text-slate-400">M</kbd>
+          <kbd className="rounded border border-slate-700 px-1.5 font-mono text-xs text-slate-400">L</kbd>
         </button>
       </Group>
 
@@ -93,11 +96,23 @@ export function OptionsMenu({
         </p>
       </Group>
 
+      <Group title="Renderer">
+        <p className="flex min-h-11 items-center gap-3 px-3 text-sm text-slate-200">
+          <Monitor className="size-5 text-slate-300" aria-hidden="true" />
+          <span className="flex-1">
+            {rendererName ?? "Loading…"}
+            <span className="block text-xs text-slate-400">
+              three.js WebGL renderer. WebGPU isn&apos;t used by this site&apos;s 3D stack.
+            </span>
+          </span>
+        </p>
+      </Group>
+
       <Group title="Rover">
         <button type="button" onClick={onUnstick} className={row}>
           <LifeBuoy className="size-5 text-amber-300" aria-hidden="true" />
           <span className="flex-1">
-            I&apos;m stuck
+            I&apos;m stuck!
             <span className="block text-xs text-slate-400">Move to the nearest safe spot</span>
           </span>
         </button>
@@ -115,8 +130,9 @@ export function OptionsMenu({
           [
             { id: "controls", label: "Controls", icon: Gamepad2 },
             { id: "map", label: "Map", icon: MapIcon },
-            { id: "progress", label: "Progress and achievements", icon: Trophy },
-            { id: "credits", label: "Behind the scenes", icon: Info },
+            { id: "achievements", label: "Achievements", icon: Trophy },
+            { id: "circuit", label: "Circuit", icon: Flag },
+            { id: "credits", label: "Behind the scene", icon: Info },
           ] as const
         ).map(({ id, label, icon: Icon }) => (
           <button key={id} type="button" onClick={() => onOpen(id)} className={row}>

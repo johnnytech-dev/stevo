@@ -8,6 +8,25 @@ const GATE_ANGLES = [0, 0.98, 2.3, 3.62, 5.02];
 const GATE_RADIUS = 4.6; // how close counts as passing through
 const BEST_KEY = "ojs-explore-circuit-v1";
 
+/** Local calendar date, e.g. "2026-12-11" (daily bests reset at local midnight). */
+export function localDay(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** Milliseconds until the next local midnight. */
+export function msUntilMidnight(now = new Date()): number {
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  return next.getTime() - now.getTime();
+}
+
+interface StoredTimes {
+  /** All-time personal best on this device. */
+  best: number | null;
+  /** Best lap of the day, with the local date it belongs to. */
+  daily: { day: string; best: number } | null;
+}
+
 export type CircuitStatus = "idle" | "countdown" | "running" | "finished";
 
 export interface CircuitSnapshot {
@@ -19,9 +38,14 @@ export interface CircuitSnapshot {
   /** Checkpoints passed this lap. */
   passed: number;
   total: number;
+  /** All-time personal best on this device. */
   best: number | null;
-  /** True when the finished lap set a new best. */
+  /** Today's best on this device (resets at local midnight). */
+  todayBest: number | null;
+  /** True when the finished lap set a new personal best. */
   newBest: boolean;
+  /** True when the finished lap set a new best for today. */
+  newTodayBest: boolean;
 }
 
 export interface Circuit {
@@ -48,8 +72,14 @@ function gatePoint(angle: number) {
  * The best time is kept in this browser only (localStorage); there is no server or leaderboard.
  */
 export function createCircuit(world: WorldHandle, callbacks: CircuitCallbacks, reducedMotion: boolean): Circuit {
-  const stored = readStore<{ best: number | null }>(BEST_KEY, { best: null });
+  const stored = readStore<StoredTimes>(BEST_KEY, { best: null, daily: null });
   let best = typeof stored.best === "number" && stored.best > 0 ? stored.best : null;
+  let daily =
+    stored.daily && typeof stored.daily.day === "string" && typeof stored.daily.best === "number" && stored.daily.best > 0
+      ? stored.daily
+      : null;
+  const todayBest = () => (daily && daily.day === localDay() ? daily.best : null);
+  let newTodayBest = false;
   let status: CircuitStatus = "idle";
   let time = 0;
   let countdown = 0;
@@ -88,7 +118,9 @@ export function createCircuit(world: WorldHandle, callbacks: CircuitCallbacks, r
     passed,
     total: GATE_ANGLES.length,
     best,
+    todayBest: todayBest(),
     newBest,
+    newTodayBest,
   });
   const emit = () => callbacks.onChange(snapshot());
 
@@ -133,10 +165,11 @@ export function createCircuit(world: WorldHandle, callbacks: CircuitCallbacks, r
       if (next === 0) {
         status = "finished";
         newBest = best === null || time < best;
-        if (newBest) {
-          best = time;
-          writeStore(BEST_KEY, { best });
-        }
+        const today = todayBest();
+        newTodayBest = today === null || time < today;
+        if (newBest) best = time;
+        if (newTodayBest) daily = { day: localDay(), best: time };
+        if (newBest || newTodayBest) writeStore(BEST_KEY, { best, daily } satisfies StoredTimes);
         highlight();
         callbacks.onLap(time, newBest);
         emit();
@@ -165,6 +198,7 @@ export function createCircuit(world: WorldHandle, callbacks: CircuitCallbacks, r
       next = 1;
       passed = 0;
       newBest = false;
+      newTodayBest = false;
       group.visible = true;
       highlight();
       emit();

@@ -7,9 +7,13 @@ import {
   ArrowUp,
   ChevronsUp,
   Flag,
+  Hand,
+  Home,
+  LifeBuoy,
   MapIcon,
   MessageCircle,
   RotateCcw,
+  Play,
   Settings as SettingsIcon,
   Trophy,
   Volume2,
@@ -31,9 +35,11 @@ import type { LibraryCredit } from "@/lib/credits";
 import {
   ACHIEVEMENTS,
   CAR_COLORS,
+  EMPTY_PROGRESS,
   colorFor,
   formatLap,
   isColorUnlocked,
+  isTrailUnlocked,
   loadProgress,
   saveProgress,
   type AchievementId,
@@ -42,14 +48,12 @@ import {
 } from "./achievements";
 import type { RoverAudio } from "./audio";
 import type { Circuit, CircuitSnapshot } from "./circuit";
-import { ControlsPanel } from "./ControlsPanel";
-import { CreditsPanel } from "./CreditsPanel";
+import type { GlowTrail } from "./glowTrail";
 import type { Guide } from "./guide";
 import { attachGamepad, attachPointerControls } from "./input";
 import { LoadingBar, LoadingScreen } from "./LoadingScreen";
-import { Minimap } from "./Minimap";
-import { OptionsMenu, type PanelId } from "./OptionsMenu";
-import { ProgressPanel } from "./ProgressPanel";
+import { INTRO_TEXT } from "./intro";
+import type { PanelId } from "./OptionsMenu";
 import type { Control, Quality, WorldEvent, WorldHandle } from "./scene";
 import { DEFAULT_SETTINGS, detectQuality, loadSettings, lowerQuality, saveSettings, type Settings } from "./settings";
 import { Dialog } from "./ui/Dialog";
@@ -65,6 +69,19 @@ const GuidePanel = dynamic(() => import("../guide/GuidePanel").then((m) => m.Gui
     </p>
   ),
 });
+
+/* Panels are downloaded the first time they are opened. */
+const panelLoading = () => <p className="py-6 text-center text-sm text-slate-400">Loading…</p>;
+const OptionsMenu = dynamic(() => import("./OptionsMenu").then((m) => m.OptionsMenu), { ssr: false, loading: panelLoading });
+const ControlsPanel = dynamic(() => import("./ControlsPanel").then((m) => m.ControlsPanel), { ssr: false, loading: panelLoading });
+const Minimap = dynamic(() => import("./Minimap").then((m) => m.Minimap), { ssr: false, loading: panelLoading });
+const AchievementsPanel = dynamic(() => import("./AchievementsPanel").then((m) => m.AchievementsPanel), {
+  ssr: false,
+  loading: panelLoading,
+});
+const CircuitPanel = dynamic(() => import("./CircuitPanel").then((m) => m.CircuitPanel), { ssr: false, loading: panelLoading });
+const CreditsPanel = dynamic(() => import("./CreditsPanel").then((m) => m.CreditsPanel), { ssr: false, loading: panelLoading });
+const HomePanel = dynamic(() => import("./HomePanel").then((m) => m.HomePanel), { ssr: false, loading: panelLoading });
 
 const KEY_MAP: Record<string, Control> = {
   ArrowUp: "forward",
@@ -88,12 +105,33 @@ const ALL_CONTROLS: Control[] = ["forward", "back", "left", "right", "boost", "b
 const INTERACT_RANGE = 10;
 
 const PANEL_TITLES: Record<PanelId, string> = {
+  home: "Home",
   options: "Options",
   controls: "Controls",
   map: "Map",
-  progress: "Progress and circuit",
-  credits: "Behind the scenes",
+  achievements: "Achievements",
+  circuit: "Circuit",
+  credits: "Behind the scene",
+  pause: "Paused",
 };
+
+/** Panels shown in the wider dialog. */
+const WIDE_PANELS: PanelId[] = ["home", "credits", "controls", "achievements"];
+
+/** Closest stop within range of the rover (or the one it is parked on). */
+function nearbyZone(state: { x: number; z: number; zone: ZoneId | null }): ZoneId | null {
+  if (state.zone) return state.zone;
+  let best: ZoneId | null = null;
+  let bestD = INTERACT_RANGE;
+  for (const z of ZONES) {
+    const d = Math.hypot(z.x - state.x, z.z - state.z);
+    if (d < bestD) {
+      bestD = d;
+      best = z.id;
+    }
+  }
+  return best;
+}
 
 /** True when keys should go to a form field or button rather than the rover. */
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -160,6 +198,8 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
   const zoneChangeRef = useRef<(id: ZoneId | null) => void>(() => {});
   const focusZonePanel = useRef(false);
   const guideOpenRef = useRef(false);
+  const trailRef = useRef<GlowTrail | null>(null);
+  const closeZonePanelRef = useRef<() => void>(() => {});
 
   const [zone, setZone] = useState<ZoneId | null>(null);
   const [dismissed, setDismissed] = useState<ZoneId | null>(null);
@@ -179,6 +219,11 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
   const [guideTarget, setGuideTarget] = useState<ZoneId | null>(null);
   const [reducedMotion, setReducedMotion] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  /** Stop the rover is on or next to (for the Interact prompt). */
+  const [nearZone, setNearZone] = useState<ZoneId | null>(null);
+  const [rendererName, setRendererName] = useState<string | null>(null);
+  /** Panels the dialog's back arrow returns to, most recent last. */
+  const [panelHistory, setPanelHistory] = useState<PanelId[]>([]);
   /** A question handed to the guide by voice control. */
   const [guideQuestion, setGuideQuestion] = useState<string | null>(null);
 
@@ -273,23 +318,35 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
     unlock("honk");
   }, [ensureAudio, unlock]);
 
-  /** Enter / gamepad Y: open the stop the rover is on or next to. */
+  /** Enter / gamepad A / Interact button: open, or close, the stop the rover is on or next to. */
   const interact = useCallback(() => {
     const world = worldRef.current;
     if (!world) return;
-    const state = world.getState();
-    if (state.zone) {
-      setForcedZone(state.zone);
-    } else {
-      const near = ZONES.map((z) => ({ z, d: Math.hypot(z.x - state.x, z.z - state.z) }))
-        .filter(({ d }) => d < INTERACT_RANGE)
-        .sort((a, b) => a.d - b.d)[0];
-      if (!near) return;
-      setForcedZone(near.z.id);
+    const target = nearbyZone(world.getState());
+    if (zonePanelRef.current && (zonePanelRef.current === target || !target)) {
+      closeZonePanelRef.current();
+      return;
     }
+    if (!target) return;
+    setDismissed(null);
+    setForcedZone(target);
     playSound((a) => a.padOpen());
     focusZonePanel.current = true;
   }, [playSound]);
+
+  // On wide screens, slide the 3D view away from side panels (stop panel on the right, guide on the left)
+  // so the rover and the stop's sign stay visible. Phones use the camera framing in scene.ts instead.
+  useEffect(() => {
+    const apply = () => {
+      const wide = window.innerWidth >= 640;
+      const right = wide && panelZone ? 424 : 0;
+      const left = wide && guideOpen ? 404 : 0;
+      worldRef.current?.setViewInset(left, right);
+    };
+    apply();
+    window.addEventListener("resize", apply);
+    return () => window.removeEventListener("resize", apply);
+  }, [panelZone, guideOpen, ready]);
 
   // Analytics: which pad was opened (no other details).
   useEffect(() => {
@@ -308,6 +365,10 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
     if (forcedZone) setForcedZone(null);
     setDismissed(zone);
   }, [forcedZone, zone]);
+
+  useEffect(() => {
+    closeZonePanelRef.current = closeZonePanel;
+  }, [closeZonePanel]);
 
   /* ---------------------------------------------------------------- */
   /* World events (kept in refs so the 3D loop always calls the latest) */
@@ -405,7 +466,36 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
           if (audioRef.current) world.setAudio(audioRef.current);
 
           const color = CAR_COLORS.find((c) => c.id === saved.carColor);
-          if (color && isColorUnlocked(color, progressRef.current)) world.setCarColor(color.hex);
+          const paint = color && isColorUnlocked(color, progressRef.current) ? color : CAR_COLORS[0];
+          if (paint !== CAR_COLORS[0]) world.setCarColor(paint.hex);
+          setRendererName(world.getRendererName());
+
+          // Glow trail reward (only drawn once unlocked and switched on).
+          const trail = engine.createGlowTrail(world, { pixelRatio: Math.min(window.devicePixelRatio, 2), reducedMotion: reduced });
+          trail.setQuality(initialQuality);
+          trail.setColor(paint.hex);
+          trail.setEnabled(saved.trail && isTrailUnlocked(progressRef.current));
+          trailRef.current = trail;
+          cleanups.push(() => {
+            trail.dispose();
+            trailRef.current = null;
+          });
+
+          // Which stop is close enough to interact with (checked a few times a second).
+          let lastNear: ZoneId | null = null;
+          let sinceNear = 0;
+          cleanups.push(
+            world.addFrameHook((state, dt) => {
+              sinceNear += dt;
+              if (sinceNear < 0.2) return;
+              sinceNear = 0;
+              const near = nearbyZone(state);
+              if (near !== lastNear) {
+                lastNear = near;
+                setNearZone(near);
+              }
+            }),
+          );
 
           // Map guide arrow and the lap circuit.
           const guide = engine.createGuide(world, () => setGuideTarget(null), 4.2);
@@ -459,6 +549,7 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
               if (fps < 40) {
                 current = lowerQuality(current);
                 world.setQuality(current);
+                trailRef.current?.setQuality(current);
                 setActiveQuality(current);
                 warmup = 3;
               }
@@ -477,11 +568,19 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
             attachGamepad(world, {
               jump: () => world.jump(),
               interact: () => interact(),
-              openOptions: () => setPanel((p) => (p ? null : "options")),
+              exit: () => {
+                if (panelRef.current) setPanel(null);
+                else closeZonePanelRef.current();
+              },
+              honk: () => honk(),
+              reset: () => world.respawn(),
+              togglePause: () => setPanel((p) => (p === "pause" ? null : "pause")),
+              onBrake: () => unlock("brake"),
               onGesture: () => {
                 if (!startedRef.current) setStarted(true);
               },
               isBlocked: () => panelRef.current !== null,
+              swapTriggers: () => settingsRef.current.swapTriggers,
             }),
           );
 
@@ -510,7 +609,7 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
       audioLoading.current = null;
     };
     // The world is created once; callbacks it needs are stable or read through refs.
-  }, [ensureAudio, interact, playSound, unlock]);
+  }, [ensureAudio, honk, interact, playSound, unlock]);
 
   /* ---------------------------------------------------------------- */
   /* Keyboard, focus, visibility and play time                         */
@@ -527,15 +626,17 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
       // Ctrl is a brake key on its own; other Ctrl/Cmd/Alt shortcuts belong to the browser.
       if (event.code === "ControlLeft" || event.code === "ControlRight") {
         if (!panelRef.current) world?.setControl("brake", down);
+        if (firstPress && !panelRef.current) unlock("brake");
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
 
-      if (event.code === "KeyM") {
+      // L: sound on/off. M (or N): map.
+      if (event.code === "KeyL") {
         if (firstPress) toggleMute();
         return;
       }
-      if (event.code === "KeyN") {
+      if (event.code === "KeyM" || event.code === "KeyN") {
         if (firstPress) setPanel((p) => (p === "map" ? null : p ? p : "map"));
         return;
       }
@@ -548,6 +649,8 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
           if (!firstPress) return;
           if (zonePanelRef.current) closeZonePanel();
           else if (guideOpenRef.current) setGuideOpen(false);
+          // Open after this keypress, or the browser's own Escape handling would close the new dialog at once.
+          else if (startedRef.current) window.setTimeout(() => setPanel("pause"), 0);
           return;
         case "KeyH":
           if (firstPress) honk();
@@ -572,6 +675,7 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
       if (!control || !world) return;
       event.preventDefault();
       world.setControl(control, down);
+      if (control === "brake" && firstPress) unlock("brake");
     };
     const keyDown = onKey(true);
     const keyUp = onKey(false);
@@ -584,13 +688,11 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
     // Pause the world and sound while the tab is hidden.
     const visibility = () => {
       const hidden = document.hidden;
-      worldRef.current?.setPaused(hidden);
-      if (hidden) {
-        releaseAll();
-        audioRef.current?.suspend();
-      } else {
-        audioRef.current?.resume();
-      }
+      const paused = hidden || panelRef.current === "pause";
+      worldRef.current?.setPaused(paused);
+      if (hidden) releaseAll();
+      if (paused) audioRef.current?.suspend();
+      else audioRef.current?.resume();
     };
 
     window.addEventListener("keydown", keyDown);
@@ -608,26 +710,35 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
       document.removeEventListener("focusin", focusIn);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [closeZonePanel, ensureAudio, honk, interact, toggleMute]);
+  }, [closeZonePanel, ensureAudio, honk, interact, toggleMute, unlock]);
 
   // Release held keys when a panel opens so the rover doesn't keep driving underneath it.
   useEffect(() => {
     if (panel) ALL_CONTROLS.forEach((c) => worldRef.current?.setControl(c, false));
-  }, [panel]);
+    if (panel === "map") unlock("map");
+  }, [panel, unlock]);
+
+  // Pause: stop rendering, physics and sound while the Pause panel is open (and while the tab is hidden).
+  const isPaused = panel === "pause";
+  useEffect(() => {
+    worldRef.current?.setPaused(isPaused || document.hidden);
+    if (isPaused) audioRef.current?.suspend();
+    else if (!document.hidden) audioRef.current?.resume();
+  }, [isPaused]);
 
   // Time on the island (only while playing and visible), saved every 10 seconds.
   useEffect(() => {
     if (!started) return;
     let tick = 0;
     const id = window.setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || panelRef.current === "pause") return;
       const p = progressRef.current;
       const next = { ...p, seconds: p.seconds + 1 };
       progressRef.current = next;
       if (++tick % 10 === 0) saveProgress(next);
       if (next.seconds >= 300) unlock("time-5");
       if (next.seconds >= 900) unlock("time-15");
-      if (panelRef.current === "progress") setProgress(progressRef.current);
+      if (panelRef.current === "achievements") setProgress(progressRef.current);
     }, 1000);
     return () => {
       window.clearInterval(id);
@@ -643,9 +754,23 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
     worldRef.current?.setControl(control, active);
   }, []);
 
-  const openPanel = useCallback((id: PanelId) => {
-    if (id === "progress") setProgress(progressRef.current);
+  /** Opens a panel; `from` (the panel it was opened from) is where the back arrow returns. */
+  const openPanel = useCallback((id: PanelId, from: PanelId | null = null) => {
+    if (id === "achievements") setProgress(progressRef.current);
+    setPanelHistory((h) => (from ? [...h, from] : []));
     setPanel(id);
+  }, []);
+
+  const backPanel = useCallback(() => {
+    const prev = panelHistory[panelHistory.length - 1];
+    if (!prev) return;
+    setPanelHistory(panelHistory.slice(0, -1));
+    setPanel(prev);
+  }, [panelHistory]);
+
+  const closePanel = useCallback(() => {
+    setPanel(null);
+    setPanelHistory([]);
   }, []);
 
   const onQuality = useCallback(
@@ -653,6 +778,7 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
       updateSettings({ quality });
       const resolved = quality === "auto" ? detectQuality() : quality;
       worldRef.current?.setQuality(resolved);
+      trailRef.current?.setQuality(resolved);
       setActiveQuality(resolved);
     },
     [updateSettings],
@@ -662,9 +788,24 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
     (color: CarColor) => {
       updateSettings({ carColor: color.id });
       worldRef.current?.setCarColor(color.hex);
+      trailRef.current?.setColor(color.hex);
     },
     [updateSettings],
   );
+
+  // The glow trail shows when it is unlocked and switched on.
+  useEffect(() => {
+    trailRef.current?.setEnabled(settings.trail && isTrailUnlocked(progress));
+  }, [settings.trail, progress]);
+
+  const resetAchievements = useCallback(() => {
+    progressRef.current = { ...EMPTY_PROGRESS, unlocked: {} };
+    saveProgress(progressRef.current);
+    setProgress(progressRef.current);
+    updateSettings({ carColor: "default" });
+    worldRef.current?.setCarColor(CAR_COLORS[0].hex);
+    trailRef.current?.setColor(CAR_COLORS[0].hex);
+  }, [updateSettings]);
 
   const startCircuit = useCallback(() => {
     setPanel(null);
@@ -810,7 +951,7 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
           <div className="flex items-center gap-2">
             <Link
               href="/classic"
-              className="inline-flex items-center gap-2 rounded-lg bg-slate-950/70 px-3 py-2 text-sm font-medium text-slate-100 backdrop-blur hover:text-cyan-300"
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-slate-950/70 px-3 py-2 text-sm font-medium text-slate-100 backdrop-blur hover:text-cyan-300"
             >
               <ArrowLeft className="size-4" aria-hidden="true" />
               Classic site
@@ -820,16 +961,26 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
               onClick={toggleMute}
               aria-pressed={muted}
               aria-label={muted ? "Turn sound on" : "Mute sound"}
-              title={muted ? "Sound off (M)" : "Sound on (M)"}
-              className="inline-flex size-9 items-center justify-center rounded-lg bg-slate-950/70 text-slate-100 backdrop-blur hover:text-cyan-300"
+              title={muted ? "Sound off (L)" : "Sound on (L)"}
+              className="inline-flex size-11 items-center justify-center rounded-lg bg-slate-950/70 text-slate-100 backdrop-blur hover:text-cyan-300"
             >
               {muted ? <VolumeX className="size-4" aria-hidden="true" /> : <Volume2 className="size-4" aria-hidden="true" />}
             </button>
           </div>
           <h1 className="mt-3 text-lg font-bold text-slate-50 drop-shadow [text-shadow:0_1px_3px_rgb(2_6_23/0.85)] sm:text-xl">{profile.name}</h1>
           <p className="text-xs text-cyan-300 drop-shadow [text-shadow:0_1px_3px_rgb(2_6_23/0.9)] sm:text-sm">{profile.headline[0]}</p>
-          {/* Options, map and progress. */}
+          {/* Home, options, map, achievements, AI guide and voice. */}
           <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => openPanel("home")}
+              aria-label="Home"
+              aria-haspopup="dialog"
+              title="Home"
+              className={hudButton}
+            >
+              <Home className="size-5" aria-hidden="true" />
+            </button>
             <button
               type="button"
               onClick={() => openPanel("options")}
@@ -843,19 +994,19 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
             <button
               type="button"
               onClick={() => openPanel("map")}
-              aria-label="Map (N)"
+              aria-label="Map (M)"
               aria-haspopup="dialog"
-              title="Map (N)"
+              title="Map (M)"
               className={hudButton}
             >
               <MapIcon className="size-5" aria-hidden="true" />
             </button>
             <button
               type="button"
-              onClick={() => openPanel("progress")}
-              aria-label="Progress and circuit"
+              onClick={() => openPanel("achievements")}
+              aria-label="Achievements"
               aria-haspopup="dialog"
-              title="Progress and circuit"
+              title="Achievements"
               className={hudButton}
             >
               <Trophy className="size-5" aria-hidden="true" />
@@ -917,32 +1068,55 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
         </nav>
       </div>
 
-      {/* Lap timer while the circuit is on. */}
+      {/* Lap timer while the circuit is on, and the end screen when a lap is finished. */}
       {lapActive && lap ? (
         <div
-          className="pointer-events-auto absolute top-48 left-4 z-10 w-[min(calc(100vw-2rem),300px)] rounded-xl sm:left-6 border border-amber-300/40 bg-slate-950/85 p-3 text-center backdrop-blur"
+          className="pointer-events-auto absolute top-64 left-4 z-10 w-[min(calc(100vw-2rem),300px)] rounded-xl border border-amber-300/40 bg-slate-950/90 p-3 text-center backdrop-blur sm:top-48 sm:left-6"
           role="region"
           aria-label="Circuit"
         >
-          {lap.status === "countdown" ? (
-            <p className="font-mono text-3xl font-bold text-amber-200" aria-live="assertive">
-              {Math.ceil(lap.countdown)}
-            </p>
+          {lap.status === "finished" ? (
+            <>
+              <p className="text-xs font-semibold tracking-wider text-amber-200 uppercase">Lap complete</p>
+              <p className="mt-1 font-mono text-3xl font-bold text-slate-50" aria-live="polite">
+                {formatLap(lap.time)}
+              </p>
+              {lap.newBest || lap.newTodayBest ? (
+                <p className="mt-1 text-sm font-semibold text-emerald-300">
+                  {lap.newBest ? "New personal best!" : "New best today!"}
+                </p>
+              ) : null}
+              <dl className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                <div className="rounded-lg bg-slate-900 p-2">
+                  <dt className="text-slate-400">Today&apos;s best</dt>
+                  <dd className="font-mono text-sm text-slate-100">{lap.todayBest ? formatLap(lap.todayBest) : "—"}</dd>
+                </div>
+                <div className="rounded-lg bg-slate-900 p-2">
+                  <dt className="text-slate-400">Personal best</dt>
+                  <dd className="font-mono text-sm text-slate-100">{lap.best ? formatLap(lap.best) : "—"}</dd>
+                </div>
+              </dl>
+              <p className="mt-2 text-xs text-slate-400">Scores are saved on this device only.</p>
+            </>
           ) : (
-            <p className="font-mono text-2xl font-bold text-slate-50">{formatLap(lap.time)}</p>
+            <>
+              {lap.status === "countdown" ? (
+                <p className="font-mono text-3xl font-bold text-amber-200" aria-live="assertive">
+                  {Math.ceil(lap.countdown)}
+                </p>
+              ) : (
+                <p className="font-mono text-2xl font-bold text-slate-50">{formatLap(lap.time)}</p>
+              )}
+              <p className="mt-1 text-xs text-slate-300" aria-live="polite">
+                {lap.status === "running"
+                  ? `Gate ${Math.min(lap.passed + 1, lap.total)} of ${lap.total}: follow the glowing gate`
+                  : "Get ready…"}
+              </p>
+              <p className="text-xs text-slate-400">
+                Today&apos;s best: <span className="font-mono">{lap.todayBest ? formatLap(lap.todayBest) : "none yet"}</span>
+              </p>
+            </>
           )}
-          <p className="mt-1 text-xs text-slate-300" aria-live="polite">
-            {lap.status === "finished"
-              ? lap.newBest
-                ? "New best lap! Saved on this device."
-                : "Lap complete."
-              : lap.status === "running"
-                ? `Gate ${Math.min(lap.passed + 1, lap.total)} of ${lap.total}: follow the glowing gate`
-                : "Get ready…"}
-          </p>
-          <p className="text-xs text-slate-400">
-            Best: <span className="font-mono">{lap.best ? formatLap(lap.best) : "none yet"}</span> (this device)
-          </p>
           <div className="mt-2 flex justify-center gap-2">
             <button
               type="button"
@@ -957,7 +1131,7 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
               onClick={stopCircuit}
               className="inline-flex min-h-11 items-center rounded-lg border border-slate-600 px-3 text-sm text-slate-200 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-cyan-400"
             >
-              {lap.status === "finished" ? "Close" : "Stop"}
+              {lap.status === "finished" ? "Close" : "End"}
             </button>
           </div>
         </div>
@@ -965,7 +1139,7 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
 
       {/* Route hint after picking a stop on the map. */}
       {guideInfo && !lapActive ? (
-        <div className="absolute top-48 left-4 z-10 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-full sm:left-6 border border-slate-700 bg-slate-950/85 py-1 pr-1 pl-4 text-sm text-slate-100 backdrop-blur">
+        <div className="absolute top-64 left-4 z-10 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-full sm:top-48 sm:left-6 border border-slate-700 bg-slate-950/85 py-1 pr-1 pl-4 text-sm text-slate-100 backdrop-blur">
           <span aria-live="polite">Follow the arrow to {guideInfo.label}</span>
           <button
             type="button"
@@ -983,7 +1157,8 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
         <kbd className="font-mono text-cyan-300">W A S D</kbd> / arrows drive ·{" "}
         <kbd className="font-mono text-cyan-300">Shift</kbd> boost · <kbd className="font-mono text-cyan-300">Space</kbd>{" "}
         jump · <kbd className="font-mono text-cyan-300">R</kbd> reset · <kbd className="font-mono text-cyan-300">H</kbd>{" "}
-        honk. Park on a glowing pad to open it.
+        honk · <kbd className="font-mono text-cyan-300">M</kbd> map · <kbd className="font-mono text-cyan-300">L</kbd> mute.
+        Park on a glowing pad to open it.
       </p>
       <div className="absolute bottom-5 left-4 hidden grid-cols-3 gap-2 pointer-coarse:grid">
         <span />
@@ -1010,12 +1185,46 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
         </div>
       </div>
 
+      {/* Interact prompt (on or near a stop) and the Unstuck shortcut. */}
+      {started && ready && !panel ? (
+        <div
+          className={cn(
+            "pointer-events-none absolute inset-x-0 bottom-[11rem] z-10 flex justify-center px-4 pointer-fine:bottom-20",
+            (panelZone || guideOpen) && "max-sm:hidden",
+          )}
+        >
+          <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-slate-700 bg-slate-950/85 p-1 shadow-xl backdrop-blur">
+            {nearZone ? (
+              <button
+                type="button"
+                onClick={interact}
+                className="inline-flex min-h-11 items-center gap-2 rounded-full bg-cyan-400 px-4 text-sm font-semibold text-slate-950 hover:bg-cyan-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
+              >
+                <Hand className="size-4" aria-hidden="true" />
+                {panelZone === nearZone ? "Close" : "Open"} {ZONES.find((z) => z.id === nearZone)?.label}
+                <kbd className="rounded border border-slate-950/30 px-1 font-mono text-[11px] pointer-coarse:hidden">Enter</kbd>
+                <kbd className="rounded border border-slate-950/30 px-1 font-mono text-[11px] pointer-coarse:hidden">A</kbd>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => worldRef.current?.unstick()}
+              title="Move the car to the nearest safe spot"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm text-slate-200 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-cyan-400"
+            >
+              <LifeBuoy className="size-4 text-amber-300" aria-hidden="true" />
+              Unstuck
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       <p className="sr-only" aria-live="polite">
         {zone ? `Arrived at ${ZONES.find((z) => z.id === zone)?.label}.` : ""}
       </p>
 
       {/* Achievement toast. */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-56 z-10 flex justify-center px-4 pointer-fine:bottom-20" aria-live="polite">
+      <div className="pointer-events-none absolute inset-x-0 bottom-60 z-10 flex justify-center px-4 pointer-fine:bottom-36" aria-live="polite">
         {toast ? (
           <div
             key={toast.key}
@@ -1046,8 +1255,8 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
             <button
               type="button"
               onClick={closeZonePanel}
-              aria-label="Close panel"
-              className="-mt-1 -mr-1 inline-flex size-8 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              aria-label={`Close ${panelInfo.label}`}
+              className="-mt-2 -mr-2 inline-flex size-11 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100 focus-visible:outline-2 focus-visible:outline-cyan-400"
             >
               <X className="size-5" aria-hidden="true" />
             </button>
@@ -1069,47 +1278,91 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
         />
       ) : null}
 
-      {/* Options, controls, map, progress and credits share one dialog so focus returns to the opener. */}
+      {/* Home, options, controls, map, achievements, circuit, credits and pause share one dialog,
+          so focus returns to whatever opened it. Escape or the close button closes it. */}
       <Dialog
         open={panel !== null}
         title={panel ? PANEL_TITLES[panel] : ""}
-        onClose={() => setPanel(null)}
-        onBack={panel && panel !== "options" ? () => setPanel("options") : undefined}
-        className={panel === "credits" || panel === "controls" ? "w-[min(94vw,560px)]" : undefined}
+        onClose={closePanel}
+        onBack={panelHistory.length > 0 ? backPanel : undefined}
+        backLabel={panelHistory.length > 0 ? `Back to ${PANEL_TITLES[panelHistory[panelHistory.length - 1]]}` : undefined}
+        className={panel && WIDE_PANELS.includes(panel) ? "w-[min(94vw,560px)]" : undefined}
       >
-        {panel === "options" ? (
+        {panel === "home" ? (
+          <HomePanel onOpen={(id) => openPanel(id, "home")} />
+        ) : panel === "options" ? (
           <OptionsMenu
             settings={settings}
             activeQuality={activeQuality}
+            rendererName={rendererName}
             muted={muted}
             onToggleMute={toggleMute}
             onQuality={onQuality}
             onUnstick={() => {
               worldRef.current?.unstick();
-              setPanel(null);
+              closePanel();
             }}
             onResetWorld={() => {
               circuitRef.current?.stop();
               worldRef.current?.resetAll();
-              setPanel(null);
+              closePanel();
             }}
-            onOpen={openPanel}
+            onOpen={(id) => openPanel(id, "options")}
           />
         ) : panel === "controls" ? (
-          <ControlsPanel />
+          <ControlsPanel swapTriggers={settings.swapTriggers} onSwapTriggers={(swapTriggers) => updateSettings({ swapTriggers })} />
         ) : panel === "map" ? (
           <Minimap getState={getState} target={guideTarget} onPick={pickOnMap} reducedMotion={reducedMotion} />
-        ) : panel === "progress" ? (
-          <ProgressPanel
+        ) : panel === "achievements" ? (
+          <AchievementsPanel
             progress={progress}
             carColor={settings.carColor}
             onCarColor={onCarColor}
-            bestLap={lap?.best ?? null}
-            circuitReady={ready}
-            onStartCircuit={startCircuit}
+            trail={settings.trail}
+            onTrail={(trail) => updateSettings({ trail })}
+            onReset={resetAchievements}
+          />
+        ) : panel === "circuit" ? (
+          <CircuitPanel
+            todayBest={lap?.todayBest ?? null}
+            personalBest={lap?.best ?? null}
+            ready={ready}
+            onStart={startCircuit}
           />
         ) : panel === "credits" ? (
           <CreditsPanel libraries={libraries} />
+        ) : panel === "pause" ? (
+          <div className="text-center">
+            <p className="text-sm text-slate-300">The island is paused. Driving, physics and sound are stopped.</p>
+            <button
+              type="button"
+              autoFocus
+              onClick={closePanel}
+              className="mt-5 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-cyan-400 px-5 font-semibold text-slate-950 hover:bg-cyan-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
+            >
+              <Play className="size-4" aria-hidden="true" />
+              Resume
+            </button>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => openPanel("home")}
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-700 text-sm text-slate-200 hover:border-slate-500 focus-visible:outline-2 focus-visible:outline-cyan-400"
+              >
+                <Home className="size-4" aria-hidden="true" />
+                Home
+              </button>
+              <button
+                type="button"
+                onClick={() => openPanel("options", "pause")}
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-700 text-sm text-slate-200 hover:border-slate-500 focus-visible:outline-2 focus-visible:outline-cyan-400"
+              >
+                <SettingsIcon className="size-4" aria-hidden="true" />
+                Options
+              </button>
+            </div>
+            <p className="mt-3 text-xs text-slate-500">Press Esc or Start on a gamepad to resume.</p>
+          </div>
         ) : null}
       </Dialog>
 
@@ -1131,10 +1384,7 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
               {profile.name}
             </h2>
             <p className="mt-2 text-sm text-cyan-300">{profile.headline.join(" · ")}</p>
-            <p className="mt-4 text-sm leading-relaxed text-slate-300">
-              Hop in and drive around the island. Each glowing pad holds part of my story: about me, projects,
-              experience, tech stack and how to reach me.
-            </p>
+            <p className="mt-4 text-sm leading-relaxed text-slate-300">{INTRO_TEXT}</p>
             {!ready ? (
               <div className="mt-5 text-left">
                 <LoadingBar progress={loading.progress} label={loading.label} />
@@ -1154,7 +1404,7 @@ export function ExploreWorld({ libraries = [], cvAvailable = false }: { librarie
             </button>
             <p className="mt-4 text-xs text-slate-400">
               <span className="pointer-coarse:hidden">
-                W A S D / arrows to drive · Shift boost · Space jump · R reset · H honk · M mute
+                W A S D / arrows to drive · Shift boost · Space jump · R reset · H honk · M map · L mute
               </span>
               <span className="hidden pointer-coarse:inline">Use the on-screen arrows to drive</span>
             </p>

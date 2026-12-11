@@ -10,6 +10,8 @@ interface DialogProps {
   onClose: () => void;
   /** Shows a back arrow (e.g. Controls → Options). */
   onBack?: () => void;
+  /** Accessible name of the back button, e.g. "Back to Options". */
+  backLabel?: string;
   className?: string;
   children: ReactNode;
 }
@@ -18,7 +20,7 @@ interface DialogProps {
  * Modal panel built on the native <dialog>: the browser traps focus, Escape closes it,
  * and focus goes back to whatever opened it. Clicking the dimmed backdrop also closes it.
  */
-export function Dialog({ open, title, onClose, onBack, className, children }: DialogProps) {
+export function Dialog({ open, title, onClose, onBack, backLabel = "Back", className, children }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const onCloseRef = useRef(onClose);
@@ -67,7 +69,7 @@ export function Dialog({ open, title, onClose, onBack, className, children }: Di
             <button
               type="button"
               onClick={onBack}
-              aria-label="Back to options"
+              aria-label={backLabel}
               className="inline-flex size-11 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 hover:text-slate-50 focus-visible:outline-2 focus-visible:outline-cyan-400"
             >
               <ArrowLeft className="size-5" aria-hidden="true" />

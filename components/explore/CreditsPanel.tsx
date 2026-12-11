@@ -3,10 +3,10 @@ import type { LibraryCredit } from "@/lib/credits";
 import { PrivacyNote } from "../PrivacyNote";
 
 /**
- * TODO(owner): set this to the public URL of this site's source repository.
- * Left empty on purpose: it is not filled in automatically.
+ * TODO(owner): set REPO_URL to the public URL of this site's source repository.
+ * Left empty on purpose: it is not filled in automatically and no URL is guessed.
  */
-export const SOURCE_REPO_URL: string | null = null;
+export const REPO_URL: string | null = null;
 
 const link = "text-cyan-300 underline underline-offset-2 hover:text-cyan-200 focus-visible:outline-2 focus-visible:outline-cyan-400";
 
@@ -27,14 +27,15 @@ export function CreditsPanel({ libraries }: { libraries: LibraryCredit[] }) {
   const list = (items: LibraryCredit[]) => (
     <ul className="mt-2 divide-y divide-slate-800 text-sm">
       {items.map((l) => {
-        const href = l.repository ?? l.homepage;
+        // Prefer the project's official website; fall back to its repository.
+        const href = l.homepage ?? l.repository;
         return (
           <li key={l.name} className="flex flex-wrap items-baseline justify-between gap-x-3 py-1.5">
             <span>
               {href ? <ExtLink href={href}>{l.name}</ExtLink> : <span className="text-slate-100">{l.name}</span>}{" "}
               <span className="font-mono text-xs text-slate-500">{l.version}</span>
             </span>
-            <span className="text-xs text-slate-400">{l.license}</span>
+            <span className="text-xs text-slate-400">{l.license || "TODO: licence not found"}</span>
           </li>
         );
       })}
@@ -78,14 +79,26 @@ export function CreditsPanel({ libraries }: { libraries: LibraryCredit[] }) {
           </li>
           <li>Icons: Lucide (ISC licence).</li>
           <li>Textures, signs and the sky are generated in code; there are no image or model assets in the 3D world.</li>
+          <li>
+            {/* TODO(owner): add the photographer and licence of public/images/aws-community-session.png. */}
+            Photo of the AWS student builder community session (classic site, Experience): credit to be added.
+          </li>
         </ul>
+      </section>
+
+      <section>
+        <h3 className="font-semibold text-slate-100">Inspiration</h3>
+        <p className="mt-2">
+          Inspired by <ExtLink href="https://bruno-simon.com">Bruno Simon&apos;s portfolio</ExtLink>. The code, models, sounds
+          and art here are original; nothing was copied from it.
+        </p>
       </section>
 
       <section>
         <h3 className="font-semibold text-slate-100">Source code</h3>
         <p className="mt-2">
-          {SOURCE_REPO_URL ? (
-            <ExtLink href={SOURCE_REPO_URL}>View the source repository</ExtLink>
+          {REPO_URL ? (
+            <ExtLink href={REPO_URL}>View the source repository</ExtLink>
           ) : (
             <span className="text-slate-400">Source repository link coming soon.</span>
           )}

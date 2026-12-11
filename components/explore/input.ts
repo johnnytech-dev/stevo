@@ -145,17 +145,31 @@ export function attachPointerControls(canvas: HTMLCanvasElement, world: WorldHan
 
 interface GamepadActions {
   jump: () => void;
+  /** A: open or close the stop the rover is on or next to. */
   interact: () => void;
-  openOptions: () => void;
+  /** A while a panel is open: close it. */
+  exit: () => void;
+  honk: () => void;
+  /** Select / Back: put the rover back on its wheels. */
+  reset: () => void;
+  /** Start: pause or resume. */
+  togglePause: () => void;
+  /** Called the first time the brake is used (for the achievement). */
+  onBrake: () => void;
   onGesture: () => void;
-  /** True while a panel is open: driving input is ignored. */
+  /** True while a panel is open or the game is paused: driving input is ignored. */
   isBlocked: () => boolean;
+  /** True when the player chose RT to accelerate and LT to reverse. */
+  swapTriggers: () => boolean;
 }
+
+/** Standard-mapping button indices. */
+const PAD = { A: 0, B: 1, X: 2, Y: 3, LT: 6, RT: 7, SELECT: 8, START: 9, L3: 10 } as const;
 
 /**
  * Polls connected gamepads with the standard layout:
- * left stick steer · RT accelerate · LT brake/reverse · right stick camera ·
- * A jump · B brake · X boost (hold) · Y open the nearby stop · Start options.
+ * left stick steer · LT accelerate · RT reverse (swappable) · right stick camera ·
+ * B boost (hold) · Y jump · X brake (hold) · A interact / close · L3 honk · Select reset · Start pause.
  */
 export function attachGamepad(world: WorldHandle, actions: GamepadActions): () => void {
   let frame = 0;
@@ -168,6 +182,12 @@ export function attachGamepad(world: WorldHandle, actions: GamepadActions): () =
       return []; // Blocked by a permissions policy.
     }
   };
+  const release = () => {
+    if (active) world.setAnalog(0, 0);
+    active = false;
+    world.setControl("brake", false);
+    world.setControl("boost", false);
+  };
 
   const poll = () => {
     frame = requestAnimationFrame(poll);
@@ -175,30 +195,40 @@ export function attachGamepad(world: WorldHandle, actions: GamepadActions): () =
     if (!pad) return;
     const pressed = pad.buttons.map((b) => b.pressed);
     const justPressed = (i: number) => pressed[i] && !previous[i];
+    const changed = (i: number) => !!pressed[i] !== !!previous[i];
+    if (pressed.some(Boolean)) actions.onGesture();
+
+    if (justPressed(PAD.START)) actions.togglePause();
     const blocked = actions.isBlocked();
-
-    if (justPressed(9)) actions.openOptions();
-    if (!blocked) {
-      const dz = (v: number) => (Math.abs(v) < 0.15 ? 0 : v);
-      const steer = -dz(pad.axes[0] ?? 0);
-      const throttle = (pad.buttons[7]?.value ?? 0) - (pad.buttons[6]?.value ?? 0);
-      const using = Math.abs(steer) > 0 || Math.abs(throttle) > 0.05;
-      if (using || active) world.setAnalog(throttle, steer);
-      if (using) actions.onGesture();
-      active = using;
-
-      if (pressed[1] !== previous[1]) world.setControl("brake", !!pressed[1]);
-      if (pressed[2] !== previous[2]) world.setControl("boost", !!pressed[2]);
-      if (justPressed(0)) actions.jump();
-      if (justPressed(3)) actions.interact();
-
-      const camX = dz(pad.axes[2] ?? 0);
-      const camY = dz(pad.axes[3] ?? 0);
-      if (camX || camY) world.orbit(-camX * 0.04, camY * 0.03);
-    } else if (active) {
-      world.setAnalog(0, 0);
-      active = false;
+    if (blocked) {
+      if (justPressed(PAD.A)) actions.exit();
+      release();
+      previous = pressed;
+      return;
     }
+
+    const dz = (v: number) => (Math.abs(v) < 0.15 ? 0 : v);
+    const steer = -dz(pad.axes[0] ?? 0);
+    const lt = pad.buttons[PAD.LT]?.value ?? 0;
+    const rt = pad.buttons[PAD.RT]?.value ?? 0;
+    const throttle = actions.swapTriggers() ? rt - lt : lt - rt;
+    const using = Math.abs(steer) > 0 || Math.abs(throttle) > 0.05;
+    if (using || active) world.setAnalog(throttle, steer);
+    active = using;
+
+    if (changed(PAD.X)) {
+      world.setControl("brake", !!pressed[PAD.X]);
+      if (pressed[PAD.X]) actions.onBrake();
+    }
+    if (changed(PAD.B)) world.setControl("boost", !!pressed[PAD.B]);
+    if (justPressed(PAD.Y)) actions.jump();
+    if (justPressed(PAD.A)) actions.interact();
+    if (justPressed(PAD.L3)) actions.honk();
+    if (justPressed(PAD.SELECT)) actions.reset();
+
+    const camX = dz(pad.axes[2] ?? 0);
+    const camY = dz(pad.axes[3] ?? 0);
+    if (camX || camY) world.orbit(-camX * 0.04, camY * 0.03);
     previous = pressed;
   };
 

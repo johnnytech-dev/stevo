@@ -4,9 +4,23 @@ import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.j
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { profile } from "@/data/profile";
 import { ZONES, type ZoneId } from "./zones";
+import {
+  createGrass,
+  createPadEffects,
+  createPollen,
+  createProps,
+  createSilhouettes,
+  createSpeedLines,
+  createTrackEdges,
+  createTyreTrails,
+  GradeShader,
+  patchNoise,
+  prng,
+} from "./effects";
 
 export { ISLAND, ZONES, type Zone, type ZoneId } from "./zones";
 export type Control = "forward" | "back" | "left" | "right" | "boost" | "brake";
@@ -197,6 +211,8 @@ interface Rover {
   wheels: THREE.Mesh[];
   /** Body paint, recoloured by unlocked car colours. */
   paint: THREE.MeshStandardMaterial;
+  /** Tail-light material, brightened on boost and braking. */
+  tail: THREE.MeshStandardMaterial;
 }
 
 function buildRover(): Rover {
@@ -259,7 +275,7 @@ function buildRover(): Rover {
     wheel.castShadow = true;
     wheels.push(wheel);
   }
-  return { group, wheels, paint };
+  return { group, wheels, paint, tail };
 }
 
 /* ------------------------------------------------------------------ */
@@ -279,12 +295,14 @@ export function createWorld(
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: quality !== "low", powerPreference: "high-performance" });
   renderer.setPixelRatio(pixelRatioFor(quality));
   renderer.shadowMap.enabled = quality !== "low";
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // PCFSoftShadowMap was removed from three.js; PCF with a blur radius gives the soft look.
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0x4a3270, 75, 190);
+  // Fog starts further out than before so the island keeps its contrast; it still fades the horizon.
+  scene.fog = new THREE.Fog(0x4a3270, 95, 235);
 
   const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 700);
   // Chase camera on a sphere around the rover. The base matches the original offset (0, 13, 14.5);
@@ -336,7 +354,8 @@ export function createWorld(
   scene.add(sky);
 
   /* Lighting: warm low sun with long soft shadows, cool sky fill. */
-  scene.add(new THREE.HemisphereLight(0xc4b8ff, 0x4a3b2a, 1.45));
+  // A slightly bluer sky fill, so shaded areas read as cool blue-violet rather than near-black.
+  scene.add(new THREE.HemisphereLight(0xb6c0ff, 0x4a3b2a, 1.5));
   const sun = new THREE.DirectionalLight(0xffcf9e, 3.0);
   const sunOffset = lightDir.clone().multiplyScalar(60);
   sun.castShadow = true;
@@ -349,6 +368,10 @@ export function createWorld(
   sun.shadow.camera.far = 140;
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.04;
+  // Softer, lighter shadows: blurred edges and 70% strength.
+  const shadowRadiusFor = (q: Quality) => (q === "high" ? 4 : 2.5);
+  sun.shadow.radius = shadowRadiusFor(quality);
+  sun.shadow.intensity = 0.7;
   scene.add(sun, sun.target);
 
   /* Terrain: faceted low-poly ground with grass, beach and wet sand colours. */
@@ -357,8 +380,10 @@ export function createWorld(
   groundGeo.rotateX(-Math.PI / 2);
   const pos = groundGeo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
-  const grassLow = new THREE.Color(0x3c6e3f);
-  const grassHigh = new THREE.Color(0x76a957);
+  const grassLow = new THREE.Color(0x3f7840);
+  const grassHigh = new THREE.Color(0x80b65a);
+  const patchDark = new THREE.Color(0x356a3a);
+  const patchLight = new THREE.Color(0x93c463);
   const sand = new THREE.Color(0xe2c08a);
   const wetSand = new THREE.Color(0x9c7f55);
   const tmp = new THREE.Color();
@@ -370,6 +395,11 @@ export function createWorld(
     pos.setY(i, h);
     const r = Math.hypot(x, z);
     tmp.copy(grassLow).lerp(grassHigh, THREE.MathUtils.clamp(h / 2.6, 0, 1) * 0.8 + groundRand() * 0.2);
+    // Stylised patches of lighter and darker grass, plus a soft lift towards the centre.
+    const patch = patchNoise(x, z);
+    if (patch > 0) tmp.lerp(patchLight, smoothstep(0.1, 0.7, patch) * 0.45);
+    else tmp.lerp(patchDark, smoothstep(-0.1, -0.7, patch) * 0.5);
+    tmp.offsetHSL(0, 0.03, (1 - smoothstep(0, WORLD_RADIUS - 5, r)) * 0.03);
     tmp.lerp(sand, smoothstep(WORLD_RADIUS - 5, WORLD_RADIUS - 1, r));
     tmp.lerp(wetSand, smoothstep(WORLD_RADIUS + 1, WORLD_RADIUS + 4, r));
     colors.set([tmp.r, tmp.g, tmp.b], i * 3);
@@ -541,6 +571,7 @@ export function createWorld(
 
   /* Stops: raised pad with a glowing ring, a light beam and a sign. */
   const beams: THREE.Mesh[] = [];
+  const padRings: Array<{ x: number; z: number; color: number; ring: THREE.Mesh; ringMaterial: THREE.MeshStandardMaterial }> = [];
   for (const zone of ZONES) {
     const color = new THREE.Color(zone.color);
     const pad = new THREE.Mesh(
@@ -549,10 +580,9 @@ export function createWorld(
     );
     pad.position.set(zone.x, 0, zone.z);
     pad.receiveShadow = true;
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(PAD_RADIUS - 0.15, 0.12, 10, 72),
-      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 2.4 }),
-    );
+    const ringMaterial = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 2.4 });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(PAD_RADIUS - 0.15, 0.12, 10, 72), ringMaterial);
+    padRings.push({ x: zone.x, z: zone.z, color: zone.color, ring, ringMaterial });
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(zone.x, PAD_HEIGHT + 0.04, zone.z);
     const beam = new THREE.Mesh(
@@ -614,6 +644,28 @@ export function createWorld(
     ...[0.65, 1.95, 3.35, 4.45, 5.6].map((a): [number, number] => [Math.sin(a) * ROAD_MID, Math.cos(a) * ROAD_MID]),
   ];
 
+  // Same placement as before (same random sequence), but drawn with instancing: one draw call per part
+  // instead of one per mesh. Extra variety (shade, height) uses a separate generator so positions don't move.
+  type Part = { matrix: THREE.Matrix4; color: THREE.Color | null };
+  const parts = { trunk: [] as Part[], cone: [] as Part[], blob: [] as Part[], rock: [] as Part[] };
+  const variety = prng(99);
+  const itemMatrix = new THREE.Matrix4();
+  const local = new THREE.Matrix4();
+  const lq = new THREE.Quaternion();
+  const le = new THREE.Euler();
+  const lp = new THREE.Vector3();
+  const ls = new THREE.Vector3();
+  const addPart = (
+    list: Part[],
+    pos: [number, number, number],
+    scale: [number, number, number],
+    color: THREE.Color | null,
+    rot: [number, number, number] = [0, 0, 0],
+  ) => {
+    local.compose(lp.set(...pos), lq.setFromEuler(le.set(...rot)), ls.set(...scale));
+    list.push({ matrix: itemMatrix.clone().multiply(local), color });
+  };
+
   let placed = 0;
   for (let attempt = 0; attempt < 900 && placed < 95; attempt++) {
     const r = 7 + rand() * (WORLD_RADIUS - 10);
@@ -629,60 +681,79 @@ export function createWorld(
     const y = terrainHeight(x, z);
     const scale = 0.75 + rand() * 0.7;
     const kind = rand();
-    const item = new THREE.Group();
-    const leaf = leafMats[Math.floor(rand() * leafMats.length)];
+    const leafColor = leafMats[Math.floor(rand() * leafMats.length)].color
+      .clone()
+      .offsetHSL((variety() - 0.5) * 0.03, (variety() - 0.5) * 0.08, (variety() - 0.5) * 0.08);
+    const rockRot: [number, number, number] = kind >= 0.9 ? [rand() * 3, rand() * 3, rand() * 3] : [0, 0, 0];
+    const rotY = rand() * Math.PI * 2;
+    const stretch = kind < 0.75 ? 0.9 + variety() * 0.3 : 1; // taller or squatter trees
+    itemMatrix.compose(
+      lp.set(x, y - 0.05, z),
+      lq.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rotY),
+      ls.set(scale, scale * stretch, scale),
+    );
     if (kind < 0.45) {
       // Pine: stacked cones.
-      const t = new THREE.Mesh(trunkGeo, trunkMat);
-      t.position.y = 0.6;
-      item.add(t);
+      addPart(parts.trunk, [0, 0.6, 0], [1, 1, 1], null);
       for (let k = 0; k < 3; k++) {
-        const c = new THREE.Mesh(coneGeo, leaf);
-        c.position.y = 1.6 + k * 0.85;
-        c.scale.setScalar(1 - k * 0.25);
-        item.add(c);
+        const sc = 1 - k * 0.25;
+        addPart(parts.cone, [0, 1.6 + k * 0.85, 0], [sc, sc, sc], leafColor.clone().offsetHSL(0, 0, k * 0.025));
       }
       colliders.push({ x, z, r: 0.8 * scale });
     } else if (kind < 0.75) {
       // Round tree: chunky foliage blobs.
-      const t = new THREE.Mesh(trunkGeo, trunkMat);
-      t.position.y = 0.6;
-      t.scale.set(1, 1.4, 1);
-      const b1 = new THREE.Mesh(blobGeo, leaf);
-      b1.position.y = 2.4;
-      b1.scale.set(1.2, 1.05, 1.2);
-      const b2 = new THREE.Mesh(blobGeo, leaf);
-      b2.position.set(0.6, 2.0, 0.3);
-      b2.scale.setScalar(0.7);
-      item.add(t, b1, b2);
+      addPart(parts.trunk, [0, 0.6, 0], [1, 1.4, 1], null);
+      addPart(parts.blob, [0, 2.4, 0], [1.2, 1.05, 1.2], leafColor);
+      addPart(parts.blob, [0.6, 2.0, 0.3], [0.7, 0.7, 0.7], leafColor.clone().offsetHSL(0, 0, -0.04));
       colliders.push({ x, z, r: 0.8 * scale });
     } else if (kind < 0.9) {
       // Bush.
-      const b = new THREE.Mesh(blobGeo, leaf);
-      b.position.y = 0.45;
-      b.scale.set(0.9, 0.6, 0.9);
-      item.add(b);
+      addPart(parts.blob, [0, 0.45, 0], [0.9, 0.6, 0.9], leafColor);
       colliders.push({ x, z, r: 0.9 * scale });
     } else {
-      const rock = new THREE.Mesh(rockGeo, rockMat);
-      rock.position.y = 0.3;
-      rock.rotation.set(rand() * 3, rand() * 3, rand() * 3);
-      item.add(rock);
+      addPart(parts.rock, [0, 0.3, 0], [1, 1, 1], rockMat.color.clone().offsetHSL(0, 0, (variety() - 0.5) * 0.1), rockRot);
       colliders.push({ x, z, r: 0.8 * scale });
     }
-    item.scale.setScalar(scale);
-    item.rotation.y = rand() * Math.PI * 2;
-    item.position.set(x, y - 0.05, z);
-    item.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        obj.castShadow = true;
-        obj.receiveShadow = true;
-      }
-    });
-    scene.add(item);
     placed++;
   }
 
+  const instanced = (geo: THREE.BufferGeometry, mat: THREE.MeshStandardMaterial, list: Part[]) => {
+    const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, list.length));
+    list.forEach((part, i) => {
+      mesh.setMatrixAt(i, part.matrix);
+      if (part.color) mesh.setColorAt(i, part.color);
+    });
+    mesh.count = list.length;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.computeBoundingSphere();
+    scene.add(mesh);
+    return mesh;
+  };
+  const foliage = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, flatShading: true });
+  const stone = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true });
+  instanced(trunkGeo, trunkMat, parts.trunk);
+  instanced(coneGeo, foliage, parts.cone);
+  instanced(blobGeo, foliage, parts.blob);
+  instanced(rockGeo, stone, parts.rock);
+
+  /* Polish: grass, extra props, track edges, horizon. Placed around everything above. */
+  const placement = {
+    worldRadius: WORLD_RADIUS,
+    roadIn: ROAD_IN,
+    roadOut: ROAD_OUT,
+    pads: ZONES.map((z) => ({ x: z.x, z: z.z })),
+    padRadius: PAD_RADIUS,
+    blocked: [
+      ...colliders.map((c) => ({ x: c.x, z: c.z, r: c.r + 0.4 })),
+      ...crateSpots.map(([x, z]) => ({ x, z, r: 2.5 })),
+      { x: SPAWN.x, z: SPAWN.z, r: 2.5 },
+    ],
+  };
+  const grass = createGrass(scene, terrainHeight, placement, options.reducedMotion);
+  const props = createProps(scene, terrainHeight, placement);
+  createTrackEdges(scene, terrainHeight, ROAD_IN, ROAD_OUT);
+  createSilhouettes(scene);
 
   /* ---------------------------------------------------------------- */
   /* Physics                                                           */
@@ -994,6 +1065,33 @@ export function createWorld(
   flies.frustumCulled = false;
   scene.add(flies);
 
+  /* Polish that follows the rover: pad effects, tyre trails, boost speed lines, pollen. */
+  const padFx = createPadEffects(scene, padRings, PAD_RADIUS, options.reducedMotion, renderer.getPixelRatio());
+  const trails = createTyreTrails(scene);
+  scene.add(camera); // speed lines ride on the camera
+  const speedLines = createSpeedLines(camera);
+  const pollen = createPollen(scene, terrainHeight, WORLD_RADIUS, options.reducedMotion, renderer.getPixelRatio());
+  const padState = ZONES.map(() => ({ nearness: 0, onPad: false }));
+  const rearWheels = [0, 0].map(() => ({ x: 0, y: 0, z: 0, contact: false }));
+  // Landing squash: a damped spring on the body's scale (the wheels stay put).
+  const squash = { offset: 0, velocity: 0 };
+  let frameShift = 0;
+  let narrow = false;
+
+  /** A ring of dust when the rover lands. */
+  function burstDust(strength: number) {
+    if (!dust.visible || options.reducedMotion) return;
+    const n = Math.round(10 + strength * 16);
+    for (let k = 0; k < n; k++) {
+      const i = dustCursor;
+      dustCursor = (dustCursor + 1) % DUST;
+      const a = (k / n) * Math.PI * 2;
+      dustPos.set([chassis.position.x + Math.cos(a) * 1.1, chassis.position.y - 0.5, chassis.position.z + Math.sin(a) * 1.4], i * 3);
+      dustVel.set([Math.cos(a) * (2 + strength * 2), 0.6 + Math.random() * 0.6, Math.sin(a) * (2 + strength * 2)], i * 3);
+      dustAge[i] = 0;
+    }
+  }
+
   /* ---------------------------------------------------------------- */
   /* Frame update                                                      */
   /* ---------------------------------------------------------------- */
@@ -1067,7 +1165,12 @@ export function createWorld(
     const groundedAfter = vehicle.wheelInfos.some((w) => w.isInContact);
     if (!groundedAfter) airTime += dt;
     else {
-      if (airTime > 0.35) emit({ type: "land", strength: Math.min(1, airTime / 1.2) });
+      if (airTime > 0.35) {
+        const strength = Math.min(1, airTime / 1.2);
+        emit({ type: "land", strength });
+        burstDust(strength);
+        if (!options.reducedMotion) squash.velocity -= 1.6 + strength * 2.2;
+      }
       airTime = 0;
     }
 
@@ -1095,6 +1198,13 @@ export function createWorld(
       rover.wheels[i].position.set(t.position.x, t.position.y, t.position.z);
       rover.wheels[i].quaternion.set(t.quaternion.x, t.quaternion.y, t.quaternion.z, t.quaternion.w);
     }
+    // Squash and stretch after landing, settling back with a spring.
+    squash.velocity += (-90 * squash.offset - 11 * squash.velocity) * dt;
+    squash.offset = THREE.MathUtils.clamp(squash.offset + squash.velocity * dt, -0.22, 0.12);
+    rover.group.scale.set(1 - squash.offset * 0.5, 1 + squash.offset, 1 - squash.offset * 0.5);
+    // Brighter tail lights on boost and when braking.
+    const tailTarget = boosting ? 7 : controls.brake || (throttle < -0.05 && forwardSpeed > 1) ? 6 : 3;
+    rover.tail.emissiveIntensity = THREE.MathUtils.lerp(rover.tail.emissiveIntensity, tailTarget, Math.min(1, dt * 8));
     for (const c of crates) {
       c.mesh.position.set(c.body.position.x, c.body.position.y, c.body.position.z);
       c.mesh.quaternion.set(c.body.quaternion.x, c.body.quaternion.y, c.body.quaternion.z, c.body.quaternion.w);
@@ -1105,6 +1215,16 @@ export function createWorld(
     const fx = forward.x / flatLen;
     const fz = forward.z / flatLen;
     if (!options.reducedMotion) emitDust(dt, grounded ? forwardSpeed : 0, fx, fz);
+    for (let k = 0; k < 2; k++) {
+      const info = vehicle.wheelInfos[k + 2];
+      const hit = info.raycastResult.hitPointWorld;
+      rearWheels[k].x = hit.x;
+      rearWheels[k].y = hit.y;
+      rearWheels[k].z = hit.z;
+      rearWheels[k].contact = info.isInContact;
+    }
+    trails.update(elapsed, rearWheels, Math.atan2(fx, fz), forwardSpeed);
+    speedLines.update(dt, boosting, Math.abs(forwardSpeed));
 
     // Camera: chase from a fixed angle, pulling back with speed and widening during boost.
     const px = chassis.position.x;
@@ -1120,7 +1240,16 @@ export function createWorld(
     const zoom = 1 + (Math.abs(forwardSpeed) / BOOST_SPEED) * 0.25;
     desired.set(px + cameraOffset.x * zoom, py + cameraOffset.y * zoom, pz + cameraOffset.z * zoom);
     camera.position.lerp(desired, Math.min(1, 2.6 * dt));
-    focus.set(px + chassis.velocity.x * 0.3, py, pz + chassis.velocity.z * 0.3);
+    // Frame the view slightly ahead (up the screen) so signs sit below the top-right buttons;
+    // more on narrow screens while a stop's panel covers the bottom of the view.
+    const shiftTarget = narrow ? (currentZone ? 6 : 2.5) : 1.5;
+    frameShift = THREE.MathUtils.lerp(frameShift, shiftTarget, Math.min(1, 2 * dt));
+    const flat = Math.hypot(cameraOffset.x, cameraOffset.z) || 1;
+    focus.set(
+      px + chassis.velocity.x * 0.3 - (cameraOffset.x / flat) * frameShift,
+      py,
+      pz + chassis.velocity.z * 0.3 - (cameraOffset.z / flat) * frameShift,
+    );
     lookTarget.lerp(focus, Math.min(1, 5 * dt));
     camera.lookAt(lookTarget);
     const fovTarget = controls.boost && controls.forward && !options.reducedMotion ? 46 : 38;
@@ -1143,6 +1272,8 @@ export function createWorld(
     }
     waterUniforms.uTime.value = elapsed;
     flyMat.uniforms.uTime.value = elapsed;
+    grass.update(elapsed);
+    pollen.update(elapsed);
 
     audio?.engine(Math.min(1, Math.abs(forwardSpeed) / BOOST_SPEED), controls.forward || controls.back);
 
@@ -1152,6 +1283,12 @@ export function createWorld(
       currentZone = zoneId;
       onZoneChange(zoneId);
     }
+    ZONES.forEach((z, k) => {
+      const d = Math.hypot(px - z.x, pz - z.z);
+      padState[k].onPad = z.id === zoneId;
+      padState[k].nearness = THREE.MathUtils.clamp(1 - (d - PAD_RADIUS) / 8, 0, 1);
+    });
+    padFx.update(elapsed, dt, padState);
 
     if (frameHooks.size > 0) {
       const state = readState(forwardSpeed, grounded);
@@ -1189,18 +1326,33 @@ export function createWorld(
     })),
   ];
 
-  /* Rendering: bloom on high quality, plain render otherwise. */
-  let composer: EffectComposer | null = null;
-  let bloom: UnrealBloomPass | null = null;
+  /* Rendering: High = light bloom + grade + vignette; Medium = grade + vignette; Low = plain render. */
+  let composer = null as EffectComposer | null;
+  let bloom = null as UnrealBloomPass | null;
   function ensureComposer() {
     if (composer) return;
     composer = new EffectComposer(renderer);
     composer.addPass(new RenderPass(scene, camera));
-    bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.55, 0.45, 0.82);
+    bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.45, 0.45, 0.84);
     composer.addPass(bloom);
     composer.addPass(new OutputPass());
+    composer.addPass(new ShaderPass(GradeShader));
   }
-  if (quality === "high") ensureComposer();
+  if (quality !== "low") ensureComposer();
+  if (bloom) bloom.enabled = quality === "high";
+
+  function applyEffectsQuality(q: Quality) {
+    const pr = renderer.getPixelRatio();
+    sun.shadow.radius = shadowRadiusFor(q);
+    grass.setQuality(q);
+    props.setQuality(q);
+    trails.setQuality(q);
+    speedLines.setQuality(q, options.reducedMotion);
+    pollen.setQuality(q, pr);
+    padFx.setQuality(q, pr);
+    if (bloom) bloom.enabled = q === "high";
+    composer?.setPixelRatio(pr);
+  }
 
   function applyQuality(next: Quality) {
     const prev = quality;
@@ -1221,7 +1373,8 @@ export function createWorld(
         }
       });
     }
-    if (next === "high") ensureComposer();
+    if (next !== "low") ensureComposer();
+    applyEffectsQuality(next);
     flies.visible = next !== "low";
     dust.visible = next !== "low";
     const scale = renderer.getPixelRatio() * 300;
@@ -1231,13 +1384,14 @@ export function createWorld(
   }
   flies.visible = quality !== "low";
   dust.visible = quality !== "low";
+  applyEffectsQuality(quality);
 
   const timer = new THREE.Timer();
   renderer.setAnimationLoop((time) => {
     timer.update(time);
     if (paused) return;
     step(Math.min(timer.getDelta(), 0.05), timer.getElapsed());
-    if (composer && quality === "high") composer.render();
+    if (composer && quality !== "low") composer.render();
     else renderer.render(scene, camera);
   });
 
@@ -1253,6 +1407,7 @@ export function createWorld(
     bloom?.resolution.set(w, h);
     camera.aspect = w / h;
     // Pull the camera back on narrow screens so more of the island fits.
+    narrow = w < 640;
     camBase.pitch = w < 640 ? Math.PI / 4 : Math.atan2(13, 14.5);
     camBase.dist = w < 640 ? Math.hypot(19, 19) : Math.hypot(13, 14.5);
     camera.updateProjectionMatrix();

@@ -688,6 +688,12 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
         </div>
       ) : null}
 
+      {/* Soft shade behind the top overlay so the name, title and buttons stay readable over bright scenery. */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-56 bg-gradient-to-b from-slate-950/55 via-slate-950/20 to-transparent sm:h-44"
+      />
+
       {/* Top bar: back link and quick-jump buttons. */}
       <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-start justify-between gap-3 p-4 sm:p-6">
         <div className="pointer-events-auto">
@@ -710,8 +716,8 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
               {muted ? <VolumeX className="size-4" aria-hidden="true" /> : <Volume2 className="size-4" aria-hidden="true" />}
             </button>
           </div>
-          <h1 className="mt-3 text-lg font-bold text-slate-50 drop-shadow sm:text-xl">{profile.name}</h1>
-          <p className="text-xs text-cyan-300 drop-shadow sm:text-sm">{profile.headline[0]}</p>
+          <h1 className="mt-3 text-lg font-bold text-slate-50 drop-shadow [text-shadow:0_1px_3px_rgb(2_6_23/0.85)] sm:text-xl">{profile.name}</h1>
+          <p className="text-xs text-cyan-300 drop-shadow [text-shadow:0_1px_3px_rgb(2_6_23/0.9)] sm:text-sm">{profile.headline[0]}</p>
           {/* Options, map and progress. */}
           <div className="mt-3 flex gap-2">
             <button

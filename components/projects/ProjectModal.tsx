@@ -2,8 +2,10 @@
 
 import { X } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { getCaseStudy } from "@/data/caseStudies";
 import type { Project } from "@/data/projects";
 import { Tag } from "../Tag";
+import { CaseStudyView } from "./CaseStudy";
 import { ProjectLinks } from "./ProjectLinks";
 
 interface ProjectModalProps {
@@ -17,6 +19,7 @@ interface ProjectModalProps {
  */
 export function ProjectModal({ project, onClose }: ProjectModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const study = project ? getCaseStudy(project.slug) : null;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -59,7 +62,10 @@ export function ProjectModal({ project, onClose }: ProjectModalProps) {
           </h2>
           <p className="mt-3 leading-relaxed text-slate-300">{project.details ?? project.description}</p>
 
-          {project.includes ? (
+          {/* A complete case study replaces the lists below; otherwise the view is unchanged. */}
+          {study ? <CaseStudyView study={study} className="mt-6" /> : null}
+
+          {!study && project.includes ? (
             <>
               <h3 className="mt-6 text-sm font-semibold tracking-wide text-slate-100 uppercase">Includes</h3>
               <ul className="mt-3 list-disc space-y-1.5 pl-5 text-slate-300 marker:text-cyan-400">
@@ -70,7 +76,7 @@ export function ProjectModal({ project, onClose }: ProjectModalProps) {
             </>
           ) : null}
 
-          {project.highlights && project.highlights.length > 0 ? (
+          {!study && project.highlights && project.highlights.length > 0 ? (
             <>
               <h3 className="mt-6 text-sm font-semibold tracking-wide text-slate-100 uppercase">Highlights</h3>
               <ul className="mt-3 list-disc space-y-1.5 pl-5 text-slate-300 marker:text-cyan-400">

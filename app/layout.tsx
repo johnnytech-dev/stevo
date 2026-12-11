@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import type { ReactNode } from "react";
+import { Analytics } from "@/components/Analytics";
 import { JsonLd } from "@/components/JsonLd";
 import { MotionProvider } from "@/components/MotionProvider";
 import { Spotlight } from "@/components/Spotlight";
@@ -65,6 +66,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         </a>
         <Spotlight />
         <MotionProvider>{children}</MotionProvider>
+        <Analytics />
       </body>
     </html>
   );

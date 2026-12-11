@@ -8,6 +8,7 @@ import {
   ChevronsUp,
   Flag,
   MapIcon,
+  MessageCircle,
   RotateCcw,
   Settings as SettingsIcon,
   Trophy,
@@ -17,10 +18,15 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { profile } from "@/data/profile";
+import { track } from "@/lib/analytics";
 import { cn } from "@/lib/cn";
+import type { GuideSection } from "@/lib/guide";
+import type { VoiceAction } from "../voice/commands";
+import { VoiceControl } from "../voice/VoiceControl";
 import type { LibraryCredit } from "@/lib/credits";
 import {
   ACHIEVEMENTS,
@@ -49,6 +55,16 @@ import { DEFAULT_SETTINGS, detectQuality, loadSettings, lowerQuality, saveSettin
 import { Dialog } from "./ui/Dialog";
 import { ZoneContent } from "./ZonePanel";
 import { ZONES, type ZoneId } from "./zones";
+
+/** The AI guide chat is downloaded only when it is first opened. */
+const GuidePanel = dynamic(() => import("../guide/GuidePanel").then((m) => m.GuidePanel), {
+  ssr: false,
+  loading: () => (
+    <p className="fixed bottom-40 left-4 z-10 rounded-lg bg-slate-950/85 px-3 py-2 text-sm text-slate-300 sm:bottom-20 sm:left-6">
+      Opening the guide…
+    </p>
+  ),
+});
 
 const KEY_MAP: Record<string, Control> = {
   ArrowUp: "forward",
@@ -124,7 +140,7 @@ interface Toast {
   detail?: string;
 }
 
-export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }) {
+export function ExploreWorld({ libraries = [], cvAvailable = false }: { libraries?: LibraryCredit[]; cvAvailable?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const joystickRef = useRef<HTMLDivElement>(null);
   const knobRef = useRef<HTMLDivElement>(null);
@@ -143,6 +159,7 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
   const eventRef = useRef<(event: WorldEvent) => void>(() => {});
   const zoneChangeRef = useRef<(id: ZoneId | null) => void>(() => {});
   const focusZonePanel = useRef(false);
+  const guideOpenRef = useRef(false);
 
   const [zone, setZone] = useState<ZoneId | null>(null);
   const [dismissed, setDismissed] = useState<ZoneId | null>(null);
@@ -161,6 +178,9 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
   const [lap, setLap] = useState<CircuitSnapshot | null>(null);
   const [guideTarget, setGuideTarget] = useState<ZoneId | null>(null);
   const [reducedMotion, setReducedMotion] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  /** A question handed to the guide by voice control. */
+  const [guideQuestion, setGuideQuestion] = useState<string | null>(null);
 
   const panelZone = forcedZone ?? (zone && zone !== dismissed ? zone : null);
   const panelInfo = panelZone ? ZONES.find((z) => z.id === panelZone) : undefined;
@@ -169,7 +189,8 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
     panelRef.current = panel;
     startedRef.current = started;
     zonePanelRef.current = panelZone;
-  }, [panel, started, panelZone]);
+    guideOpenRef.current = guideOpen;
+  }, [panel, started, panelZone, guideOpen]);
 
   /* ---------------------------------------------------------------- */
   /* Sound (loaded lazily after the first interaction)                 */
@@ -269,6 +290,11 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
     playSound((a) => a.padOpen());
     focusZonePanel.current = true;
   }, [playSound]);
+
+  // Analytics: which pad was opened (no other details).
+  useEffect(() => {
+    if (panelZone) track("pad-open", { pad: panelZone });
+  }, [panelZone]);
 
   // After Enter opens a stop, move keyboard focus to its panel so it can be read and tabbed through.
   useEffect(() => {
@@ -519,7 +545,9 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
       if (down) void ensureAudio();
       switch (event.code) {
         case "Escape":
-          if (firstPress && zonePanelRef.current) closeZonePanel();
+          if (!firstPress) return;
+          if (zonePanelRef.current) closeZonePanel();
+          else if (guideOpenRef.current) setGuideOpen(false);
           return;
         case "KeyH":
           if (firstPress) honk();
@@ -548,6 +576,10 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
     const keyDown = onKey(true);
     const keyUp = onKey(false);
     const gesture = () => void ensureAudio();
+    // Typing in a text field (e.g. the guide) must not leave the rover driving on a held key.
+    const focusIn = (event: FocusEvent) => {
+      if (isTypingTarget(event.target)) releaseAll();
+    };
 
     // Pause the world and sound while the tab is hidden.
     const visibility = () => {
@@ -566,12 +598,14 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
     // Releasing keys when the tab loses focus stops the rover driving on by itself.
     window.addEventListener("blur", releaseAll);
     window.addEventListener("pointerdown", gesture);
+    document.addEventListener("focusin", focusIn);
     document.addEventListener("visibilitychange", visibility);
     return () => {
       window.removeEventListener("keydown", keyDown);
       window.removeEventListener("keyup", keyUp);
       window.removeEventListener("blur", releaseAll);
       window.removeEventListener("pointerdown", gesture);
+      document.removeEventListener("focusin", focusIn);
       document.removeEventListener("visibilitychange", visibility);
     };
   }, [closeZonePanel, ensureAudio, honk, interact, toggleMute]);
@@ -657,6 +691,82 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
   }, []);
 
   const getState = useCallback(() => worldRef.current?.getState() ?? null, []);
+
+  /* ---------------------------------------------------------------- */
+  /* AI guide and voice control                                        */
+  /* ---------------------------------------------------------------- */
+
+  const releaseControls = useCallback(() => {
+    ALL_CONTROLS.forEach((c) => worldRef.current?.setControl(c, false));
+  }, []);
+
+  const openGuide = useCallback(
+    (from: "hud" | "nav" | "voice", question?: string) => {
+      releaseControls();
+      if (!guideOpenRef.current) track("guide-open", { from });
+      if (question) setGuideQuestion(question);
+      setGuideOpen(true);
+    },
+    [releaseControls],
+  );
+
+  /** Teleport to a pad and show its panel (even if it was closed before). */
+  const goToPad = useCallback((id: ZoneId) => {
+    worldRef.current?.driveTo(id);
+    setDismissed(null);
+    setForcedZone(id);
+  }, []);
+
+  const guideGoTo = useCallback(
+    (section: GuideSection) => {
+      goToPad(section);
+      // On phones the guide and the pad panel share the bottom of the screen: show the pad.
+      if (window.matchMedia("(max-width: 639px)").matches) setGuideOpen(false);
+    },
+    [goToPad],
+  );
+
+  const boostTimer = useRef<number | undefined>(undefined);
+  const runVoiceAction = useCallback(
+    (action: VoiceAction) => {
+      const world = worldRef.current;
+      switch (action.kind) {
+        case "goto":
+          goToPad(action.zone);
+          break;
+        case "open":
+          focusZonePanel.current = true;
+          goToPad(action.zone);
+          break;
+        case "reset":
+          world?.respawn();
+          break;
+        case "honk":
+          honk();
+          break;
+        case "mute":
+          if (!mutedRef.current) toggleMute();
+          break;
+        case "unmute":
+          if (mutedRef.current) toggleMute();
+          void ensureAudio();
+          break;
+        case "boost":
+          // A short burst forward with boost.
+          window.clearTimeout(boostTimer.current);
+          world?.setControl("forward", true);
+          world?.setControl("boost", true);
+          boostTimer.current = window.setTimeout(() => {
+            worldRef.current?.setControl("forward", false);
+            worldRef.current?.setControl("boost", false);
+          }, 1200);
+          break;
+      }
+    },
+    [ensureAudio, goToPad, honk, toggleMute],
+  );
+
+  useEffect(() => () => window.clearTimeout(boostTimer.current), []);
 
   const guideInfo = guideTarget ? ZONES.find((z) => z.id === guideTarget) : undefined;
   const lapActive = lap && lap.status !== "idle";
@@ -750,6 +860,22 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
             >
               <Trophy className="size-5" aria-hidden="true" />
             </button>
+            <button
+              type="button"
+              onClick={() => (guideOpen ? setGuideOpen(false) : openGuide("hud"))}
+              aria-label="Ask the AI guide"
+              aria-expanded={guideOpen}
+              title="Ask the AI guide"
+              className={cn(hudButton, guideOpen && "text-cyan-300")}
+            >
+              <MessageCircle className="size-5" aria-hidden="true" />
+            </button>
+            <VoiceControl
+              onAction={runVoiceAction}
+              onAsk={(text) => openGuide("voice", text)}
+              onStart={releaseControls}
+              buttonClassName={hudButton}
+            />
           </div>
         </div>
         <nav aria-label="Jump to a stop" className="pointer-events-auto max-w-full">
@@ -771,6 +897,22 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
                 </button>
               </li>
             ))}
+            <li>
+              <button
+                type="button"
+                onClick={() => (guideOpen ? setGuideOpen(false) : openGuide("nav"))}
+                aria-expanded={guideOpen}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur transition-colors",
+                  guideOpen
+                    ? "border-cyan-400 bg-cyan-400 text-slate-950"
+                    : "border-cyan-400/50 bg-slate-950/70 text-cyan-200 hover:border-cyan-400",
+                )}
+              >
+                <MessageCircle className="size-3.5" aria-hidden="true" />
+                Ask AI
+              </button>
+            </li>
           </ul>
         </nav>
       </div>
@@ -892,7 +1034,10 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
       {panelZone && panelInfo ? (
         <section
           aria-labelledby="zone-title"
-          className="motion-safe:animate-dialog-in absolute inset-x-3 bottom-3 max-h-[55vh] overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900/90 p-5 shadow-2xl backdrop-blur-md pointer-coarse:bottom-40 sm:inset-x-auto sm:top-28 sm:right-6 sm:bottom-auto sm:max-h-[calc(100vh-9rem)] sm:w-[400px]"
+          className={cn(
+            guideOpen && "max-sm:hidden",
+            "motion-safe:animate-dialog-in absolute inset-x-3 bottom-3 max-h-[55vh] overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900/90 p-5 shadow-2xl backdrop-blur-md pointer-coarse:bottom-40 sm:inset-x-auto sm:top-28 sm:right-6 sm:bottom-auto sm:max-h-[calc(100vh-9rem)] sm:w-[400px]",
+          )}
         >
           <div className="flex items-start justify-between gap-4">
             <h2 id="zone-title" ref={zoneHeadingRef} tabIndex={-1} className="text-xl font-semibold text-slate-50 focus:outline-none">
@@ -908,9 +1053,20 @@ export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }
             </button>
           </div>
           <div className="mt-4">
-            <ZoneContent zone={panelZone} />
+            <ZoneContent zone={panelZone} cvAvailable={cvAvailable} />
           </div>
         </section>
+      ) : null}
+
+      {/* AI guide chat (left on wide screens, above the touch controls on phones). */}
+      {guideOpen ? (
+        <GuidePanel
+          onClose={() => setGuideOpen(false)}
+          onGoTo={guideGoTo}
+          initialQuestion={guideQuestion}
+          onInitialQuestionUsed={() => setGuideQuestion(null)}
+          className="absolute inset-x-3 bottom-3 z-10 max-h-[50vh] pointer-coarse:bottom-40 sm:inset-x-auto sm:bottom-20 sm:left-6 sm:max-h-[min(560px,calc(100vh-17rem))] sm:w-[380px] pointer-coarse:sm:bottom-40"
+        />
       ) : null}
 
       {/* Options, controls, map, progress and credits share one dialog so focus returns to the opener. */}

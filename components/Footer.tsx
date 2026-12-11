@@ -1,4 +1,5 @@
 import { profile } from "@/data/profile";
+import { PrivacyNote } from "./PrivacyNote";
 
 const linkClass = "font-medium text-slate-300 hover:text-cyan-300";
 
@@ -21,6 +22,7 @@ export function Footer() {
         </a>
         . Text is set in Inter and JetBrains Mono.
       </p>
+      <PrivacyNote className="mt-4 text-xs leading-relaxed text-slate-500" />
       <p className="mt-4 flex flex-wrap items-center justify-between gap-2">
         <span>
           &copy; {new Date().getFullYear()} {profile.name}

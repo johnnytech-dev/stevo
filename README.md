@@ -66,6 +66,26 @@ Extras on the 3D homepage (all in `components/explore/`; nothing is sent to a se
 - **Behind the scenes** (`CreditsPanel.tsx`): the library list is read from `package.json` at build time (`lib/credits.ts`). Set `SOURCE_REPO_URL` in `CreditsPanel.tsx` to show a source link.
 - The 3D engine loads lazily (`engine.ts`) behind a progress bar, pauses when the tab is hidden, and respects `prefers-reduced-motion`.
 
+## AI guide, voice control, CV, case studies and analytics
+
+- **AI guide** (chat button, or "Ask AI" in the top nav): answers questions using only the portfolio data. `lib/portfolioContext.ts` builds its context from the same `data/` files the pads use. The browser calls `app/api/guide/route.ts`, which calls Claude on the server, so the API key never reaches the client. Limits: 500 characters per question, the last 8 messages of history, 8 questions a minute and 40 a day per visitor. The limiter in `lib/rateLimit.ts` is in-memory, so it is best effort on serverless. If `ANTHROPIC_API_KEY` is missing or the call fails, the chat shows a friendly fallback, and the 3D scene is never affected. Answers can offer "Go to" buttons that take the rover to a pad. Reading answers aloud uses `speechSynthesis` and is off by default.
+- **Voice control** (mic button, `components/voice/`): uses the browser's Web Speech API. The button is hidden where the API is missing, which includes Firefox. The microphone is requested only after a tap. Commands are data in `commands.ts`, matched loosely by `match.ts`. Extra phrases and languages go in `aliases.ts`: the Swahili entries are **unverified placeholders** and Luganda is empty, and both are disabled until you review them. When no command matches, you can send the phrase to the AI guide. The mic in the chat box dictates a question.
+- **CV**: put your CV at `public/cv.pdf`. Until that file exists, the "Download CV" buttons on the Experience and Contact pads and on `/classic` are shown disabled (`lib/cv.ts`, `components/CvButton.tsx`).
+- **Case studies**: `data/caseStudies.ts` has a template per project (Problem, My role, Stack, What I built, Result). Fields are pre-filled only from facts already in `data/projects.ts`; the rest are `null` with a TODO. A case study is shown in the Projects pad and in the `/classic` project dialog only when every field is filled in. Until then, the normal project view is shown.
+- **Analytics** (`lib/analytics.ts`, `components/Analytics.tsx`): [Umami](https://umami.is), which sets no cookies and honours Do Not Track. It loads only when `NEXT_PUBLIC_UMAMI_WEBSITE_ID` is set, after the page is idle. Events: `pad-open` (which pad), `cv-download`, `contact-click` (email/github/linkedin), `guide-open`, `guide-question` (a count only, never the text), `voice-used` (command id only), `classic-click`, and `first-interaction` (a coarse time bucket). No personal data, chat text or audio is ever sent.
+
+### Environment variables
+
+Copy `.env.example` to `.env.local` for local development, and add the same names under **Vercel → Settings → Environment Variables**. Never commit real values.
+
+| Name | Required | Purpose |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SITE_URL` | Recommended | Canonical site URL for metadata, sitemap and JSON-LD. |
+| `ANTHROPIC_API_KEY` | For the AI guide | Server-only key for the Claude API. Without it, the guide shows its fallback message. |
+| `GUIDE_MODEL` | No | Claude model for the guide. Defaults to `claude-opus-5-5`; for example, set `claude-haiku-5-5` to lower cost. |
+| `NEXT_PUBLIC_UMAMI_WEBSITE_ID` | For analytics | Website ID from Umami. Analytics stays off when unset. |
+| `NEXT_PUBLIC_UMAMI_SRC` | No | Umami script URL if you self-host. Defaults to `https://cloud.umami.is/script.js`. |
+
 ## Customizing
 
 All content lives in `data/`. Components only render it.
@@ -87,7 +107,7 @@ All content lives in `data/`. Components only render it.
 
 1. Push this folder to a GitHub repository.
 2. In Vercel, choose **Add New → Project** and import the repository. The defaults (framework: Next.js, build: `next build`) work as-is.
-3. Under **Settings → Environment Variables**, add `NEXT_PUBLIC_SITE_URL` with your production URL (e.g. `https://your-name.vercel.app` or a custom domain), then redeploy.
+3. Under **Settings → Environment Variables**, add `NEXT_PUBLIC_SITE_URL` with your production URL (e.g. `https://your-name.vercel.app` or a custom domain), plus `ANTHROPIC_API_KEY` and `NEXT_PUBLIC_UMAMI_WEBSITE_ID` if you want the AI guide and analytics (see [Environment variables](#environment-variables)), then redeploy.
 4. Optional: add a custom domain under **Settings → Domains**, and update `NEXT_PUBLIC_SITE_URL` to match.
 
 After deploying, check the social card with a link preview tool and submit `/sitemap.xml` in Google Search Console.

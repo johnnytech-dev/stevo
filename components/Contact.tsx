@@ -1,7 +1,9 @@
 import { Mail } from "lucide-react";
 import { profile } from "@/data/profile";
+import { hasCv } from "@/lib/cv";
 import { ButtonLink } from "./ButtonLink";
 import { ContactForm } from "./ContactForm";
+import { CvButton } from "./CvButton";
 import { GitHubIcon, LinkedInIcon } from "./icons/BrandIcons";
 import { Reveal } from "./Reveal";
 import { Section } from "./Section";
@@ -31,6 +33,7 @@ export function Contact() {
             LinkedIn
             <span className="sr-only"> (opens in a new tab)</span>
           </ButtonLink>
+          <CvButton available={hasCv()} />
         </div>
         <p className="mt-4 text-sm text-slate-400">
           {profile.email} · Also on GitHub as{" "}

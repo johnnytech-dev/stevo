@@ -1,5 +1,6 @@
 import { ExternalLink } from "lucide-react";
 import type { LibraryCredit } from "@/lib/credits";
+import { PrivacyNote } from "../PrivacyNote";
 
 /**
  * TODO(owner): set this to the public URL of this site's source repository.
@@ -50,9 +51,10 @@ export function CreditsPanel({ libraries }: { libraries: LibraryCredit[] }) {
           use React and Tailwind CSS. The island is built from code at load time: no 3D model files.
         </p>
         <p className="mt-2">
-          Everything runs in your browser. There&apos;s no backend, analytics or tracking. Settings, achievements and your best
-          lap are kept in this browser&apos;s local storage and never leave your device.
+          The island runs in your browser. Settings, achievements and your best lap are kept in this browser&apos;s local storage
+          and never leave your device. The only server code is the small route that answers AI guide questions.
         </p>
+        <PrivacyNote className="mt-2" />
       </section>
 
       <section>

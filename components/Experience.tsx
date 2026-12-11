@@ -2,6 +2,8 @@ import { ArrowUpRight } from "lucide-react";
 import Image from "next/image";
 import { experience } from "@/data/experience";
 import { profile } from "@/data/profile";
+import { hasCv } from "@/lib/cv";
+import { CvButton } from "./CvButton";
 import { HoverCard } from "./HoverCard";
 import { Reveal } from "./Reveal";
 import { Section } from "./Section";
@@ -66,6 +68,10 @@ export function Experience() {
           <span className="sr-only"> (PDF, opens in a new tab)</span>
         </a>
       ) : null}
+
+      <div className="mt-8">
+        <CvButton available={hasCv()} />
+      </div>
     </Section>
   );
 }

@@ -1,4 +1,6 @@
 import { About } from "@/components/About";
+import { BirdsCredit } from "@/components/birds/BirdsCredit";
+import { BirdsLayer } from "@/components/birds/BirdsLayer";
 import { Contact } from "@/components/Contact";
 import { Experience } from "@/components/Experience";
 import { Footer } from "@/components/Footer";
@@ -31,9 +33,11 @@ export default function ClassicPage() {
             <TechStack />
             <Contact />
             <Footer />
+            <BirdsCredit />
           </main>
         </div>
       </div>
+      <BirdsLayer />
     </div>
   );
 }

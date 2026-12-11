@@ -1,8 +1,10 @@
 import type { AudioHooks } from "./scene";
 
 /**
- * Synthesised sounds for the rover (no audio files): an engine hum that follows speed,
- * crash thuds and a horn. Must be created after a user gesture.
+ * Synthesised sounds for the rover (no audio files, so no third-party assets or licences):
+ * an engine hum that follows speed, crash and landing thuds, a horn, and short chimes for
+ * opening a stop, achievements, checkpoints and laps. Must be created after a user gesture.
+ * This module is loaded lazily, only once the visitor interacts.
  */
 export class RoverAudio implements AudioHooks {
   private ctx: AudioContext;
@@ -13,8 +15,9 @@ export class RoverAudio implements AudioHooks {
   private noise: AudioBuffer;
   private lastImpact = 0;
 
-  constructor(muted: boolean) {
-    this.ctx = new AudioContext();
+  /** Pass a context created inside the gesture handler so the browser allows it to play. */
+  constructor(muted: boolean, ctx?: AudioContext) {
+    this.ctx = ctx ?? new AudioContext();
     this.master = this.ctx.createGain();
     this.master.gain.value = muted ? 0 : 0.8;
     this.master.connect(this.ctx.destination);
@@ -88,6 +91,69 @@ export class RoverAudio implements AudioHooks {
       osc.start(now);
       osc.stop(now + 0.36);
     }
+  }
+
+  /** Soft thud when the rover lands after a jump or ramp. */
+  land(strength: number) {
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(45, now + 0.18);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.12 + strength * 0.25, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+    osc.connect(gain);
+    gain.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.26);
+    this.impact(0.25 + strength * 0.35);
+  }
+
+  /** Plays a short sequence of soft bell-like notes. */
+  private chime(notes: number[], spacing: number, volume: number, type: OscillatorType = "triangle") {
+    const start = this.ctx.currentTime;
+    notes.forEach((freq, i) => {
+      const t = start + i * spacing;
+      const osc = this.ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.value = freq;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(volume, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
+      osc.connect(gain);
+      gain.connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.5);
+    });
+  }
+
+  /** Arriving at a stop and its panel opening. */
+  padOpen() {
+    this.chime([523.25, 783.99], 0.07, 0.07, "sine");
+  }
+
+  achievement() {
+    this.chime([659.25, 830.61, 987.77, 1318.5], 0.08, 0.06);
+  }
+
+  checkpoint() {
+    this.chime([880], 0.05, 0.07, "sine");
+  }
+
+  lap(best: boolean) {
+    this.chime(best ? [523.25, 659.25, 783.99, 1046.5, 1318.5] : [523.25, 659.25, 783.99], 0.09, 0.07);
+  }
+
+  /** Pauses all sound (tab hidden) and resumes it. */
+  suspend() {
+    if (this.ctx.state === "running") void this.ctx.suspend();
+  }
+
+  resume() {
+    if (this.ctx.state === "suspended") void this.ctx.resume();
   }
 
   setMuted(muted: boolean) {

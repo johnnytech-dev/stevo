@@ -6,9 +6,37 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { profile } from "@/data/profile";
+import { ZONES, type ZoneId } from "./zones";
 
-export type ZoneId = "about" | "projects" | "experience" | "stack" | "contact";
-export type Control = "forward" | "back" | "left" | "right" | "boost";
+export { ISLAND, ZONES, type Zone, type ZoneId } from "./zones";
+export type Control = "forward" | "back" | "left" | "right" | "boost" | "brake";
+
+/** Rendering quality. Low: no shadows, bloom or extra particles, pixel ratio 1. */
+export type Quality = "low" | "medium" | "high";
+
+/** Gameplay events for sounds and achievements. */
+export type WorldEvent =
+  | { type: "jump" }
+  | { type: "land"; strength: number }
+  | { type: "boost" }
+  | { type: "impact"; strength: number }
+  | { type: "crate" };
+
+/** Live rover state, read by the map, circuit and achievements. */
+export interface WorldState {
+  x: number;
+  z: number;
+  /** Heading in radians; 0 faces +z. */
+  heading: number;
+  /** Signed forward speed in world units per second. */
+  speed: number;
+  zone: ZoneId | null;
+  grounded: boolean;
+  /** Height of the rover body. */
+  y: number;
+}
+
+export type FrameHook = (state: WorldState, dt: number, elapsed: number) => void;
 
 /** Sound hooks the page can plug in once the visitor has interacted (browsers block audio before that). */
 export interface AudioHooks {
@@ -16,14 +44,6 @@ export interface AudioHooks {
   engine(speed: number, throttle: boolean): void;
   /** Called on a hard bump, with strength from 0 to 1. */
   impact(strength: number): void;
-}
-
-export interface Zone {
-  id: ZoneId;
-  label: string;
-  color: number;
-  x: number;
-  z: number;
 }
 
 export interface WorldHandle {
@@ -35,6 +55,31 @@ export interface WorldHandle {
   /** Puts the rover back on its wheels at the last safe spot. */
   respawn(): void;
   setAudio(audio: AudioHooks | null): void;
+  /** Analog input from a gamepad or touch joystick, each -1..1 (0 = use the keys). */
+  setAnalog(throttle: number, steer: number): void;
+  setQuality(quality: Quality): void;
+  /** Stops rendering and physics (e.g. while the tab is hidden). */
+  setPaused(paused: boolean): void;
+  /** Teleports the rover to the nearest respawn point. */
+  unstick(): void;
+  /** Puts the rover back at the start and restacks every crate. */
+  resetAll(): void;
+  /** Places the rover at a point with a heading (used by the circuit). */
+  placeAt(x: number, z: number, heading: number): void;
+  /** Rotates the camera around the rover (radians). */
+  orbit(deltaYaw: number, deltaPitch: number): void;
+  /** Multiplies the camera distance (below 1 zooms in). */
+  zoom(factor: number): void;
+  resetCamera(): void;
+  /** True if the screen point is on the rover. */
+  hitTestRover(clientX: number, clientY: number): boolean;
+  getState(): WorldState;
+  setCarColor(color: number): void;
+  /** Runs a callback every frame; returns a function that removes it. */
+  addFrameHook(hook: FrameHook): () => void;
+  /** Adds an object to the 3D scene (for add-on modules). */
+  addObject(object: THREE.Object3D): void;
+  removeObject(object: THREE.Object3D): void;
   dispose(): void;
 }
 
@@ -43,7 +88,6 @@ export interface WorldHandle {
 /* ------------------------------------------------------------------ */
 
 const WORLD_RADIUS = 56;
-const ZONE_RADIUS = 33;
 const PAD_RADIUS = 4.2;
 // Pads sit almost flush with the ground so the physics terrain needs no extra step.
 const PAD_HEIGHT = 0.03;
@@ -51,20 +95,6 @@ const ROAD_IN = 19.5;
 const ROAD_OUT = 25;
 const ROAD_MID = (ROAD_IN + ROAD_OUT) / 2;
 const SPAWN = { x: 0, z: 11 };
-
-const ZONE_DEFS: Array<Omit<Zone, "x" | "z">> = [
-  { id: "about", label: "About", color: 0x22d3ee },
-  { id: "projects", label: "Projects", color: 0x34d399 },
-  { id: "experience", label: "Experience", color: 0xa78bfa },
-  { id: "stack", label: "Tech Stack", color: 0xfbbf24 },
-  { id: "contact", label: "Contact", color: 0xf472b6 },
-];
-
-/** Stops evenly spaced around the island, starting straight ahead of the spawn point. */
-export const ZONES: Zone[] = ZONE_DEFS.map((zone, i) => {
-  const angle = Math.PI + (i / ZONE_DEFS.length) * Math.PI * 2;
-  return { ...zone, x: Math.sin(angle) * ZONE_RADIUS, z: Math.cos(angle) * ZONE_RADIUS };
-});
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -165,6 +195,8 @@ interface Rover {
   group: THREE.Group;
   /** Wheel meshes, placed directly in the world by the physics each frame (FL, FR, RL, RR). */
   wheels: THREE.Mesh[];
+  /** Body paint, recoloured by unlocked car colours. */
+  paint: THREE.MeshStandardMaterial;
 }
 
 function buildRover(): Rover {
@@ -227,7 +259,7 @@ function buildRover(): Rover {
     wheel.castShadow = true;
     wheels.push(wheel);
   }
-  return { group, wheels };
+  return { group, wheels, paint };
 }
 
 /* ------------------------------------------------------------------ */
@@ -237,13 +269,16 @@ function buildRover(): Rover {
 export function createWorld(
   canvas: HTMLCanvasElement,
   onZoneChange: (id: ZoneId | null) => void,
-  options: { reducedMotion: boolean },
+  options: { reducedMotion: boolean; quality?: Quality; onEvent?: (event: WorldEvent) => void },
 ): WorldHandle {
-  const lowPower = window.matchMedia("(pointer: coarse)").matches || window.innerWidth < 768;
+  let quality: Quality = options.quality ?? "high";
+  const emit = (event: WorldEvent) => options.onEvent?.(event);
+  const pixelRatioFor = (q: Quality) => Math.min(window.devicePixelRatio, q === "low" ? 1 : q === "medium" ? 1.5 : 2);
+  const shadowSizeFor = (q: Quality) => (q === "high" ? 2048 : 1024);
 
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, lowPower ? 1.5 : 2));
-  renderer.shadowMap.enabled = true;
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: quality !== "low", powerPreference: "high-performance" });
+  renderer.setPixelRatio(pixelRatioFor(quality));
+  renderer.shadowMap.enabled = quality !== "low";
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
@@ -252,8 +287,11 @@ export function createWorld(
   scene.fog = new THREE.Fog(0x4a3270, 75, 190);
 
   const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 700);
-  const baseOffset = new THREE.Vector3(0, 13, 14.5);
-  const cameraOffset = baseOffset.clone();
+  // Chase camera on a sphere around the rover. The base matches the original offset (0, 13, 14.5);
+  // narrow screens use (0, 19, 19). Players can orbit and zoom on top of it.
+  const camBase = { pitch: Math.atan2(13, 14.5), dist: Math.hypot(13, 14.5) };
+  const camUser = { yaw: 0, pitch: 0, zoom: 1 };
+  const cameraOffset = new THREE.Vector3();
 
   /* Sky: dusk gradient dome with a warm glow around the sun. */
   // Sunset glow sits on the far horizon; the key light comes from the front-left so visible faces are lit.
@@ -302,7 +340,7 @@ export function createWorld(
   const sun = new THREE.DirectionalLight(0xffcf9e, 3.0);
   const sunOffset = lightDir.clone().multiplyScalar(60);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(lowPower ? 1024 : 2048, lowPower ? 1024 : 2048);
+  sun.shadow.mapSize.set(shadowSizeFor(quality), shadowSizeFor(quality));
   sun.shadow.camera.left = -32;
   sun.shadow.camera.right = 32;
   sun.shadow.camera.top = 32;
@@ -744,7 +782,7 @@ export function createWorld(
   const CRATE_HALF = 0.55;
   const crateGeo = new RoundedBoxGeometry(CRATE_HALF * 2, CRATE_HALF * 2, CRATE_HALF * 2, 3, 0.12);
   const crateMats = ZONES.map((z) => new THREE.MeshStandardMaterial({ color: z.color, roughness: 0.45 }));
-  const crates: Array<{ mesh: THREE.Mesh; body: CANNON.Body }> = [];
+  const crates: Array<{ mesh: THREE.Mesh; body: CANNON.Body; home: CANNON.Vec3 }> = [];
   crateSpots.forEach(([cx, cz], ci) => {
     // A small pyramid: three on the bottom, two in the middle, one on top.
     const rows = [3, 2, 1];
@@ -768,7 +806,7 @@ export function createWorld(
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         scene.add(mesh);
-        crates.push({ mesh, body });
+        crates.push({ mesh, body, home: new CANNON.Vec3(x, y, cz) });
       }
     });
   });
@@ -810,7 +848,20 @@ export function createWorld(
   }
   vehicle.addToWorld(physics);
 
-  const controls: Record<Control, boolean> = { forward: false, back: false, left: false, right: false, boost: false };
+  const controls: Record<Control, boolean> = {
+    forward: false,
+    back: false,
+    left: false,
+    right: false,
+    boost: false,
+    brake: false,
+  };
+  const analog = { throttle: 0, steer: 0 };
+  const frameHooks = new Set<FrameHook>();
+  const crateBodies = new Set(crates.map((c) => c.body));
+  let paused = false;
+  let airTime = 0;
+  let boosting = false;
   let audio: AudioHooks | null = null;
   let currentZone: ZoneId | null = null;
   let steering = 0;
@@ -828,9 +879,13 @@ export function createWorld(
   }
   place(SPAWN.x, SPAWN.z, Math.PI);
 
-  chassis.addEventListener("collide", (event: { contact: CANNON.ContactEquation }) => {
+  chassis.addEventListener("collide", (event: { contact: CANNON.ContactEquation; body: CANNON.Body }) => {
     const v = Math.abs(event.contact.getImpactVelocityAlongNormal());
-    if (v > 3.5) audio?.impact(Math.min(1, v / 14));
+    if (v > 3.5) {
+      audio?.impact(Math.min(1, v / 14));
+      emit({ type: "impact", strength: Math.min(1, v / 14) });
+    }
+    if (v > 2 && crateBodies.has(event.body)) emit({ type: "crate" });
   });
 
   /* Particles: dust behind the wheels and drifting fireflies. */
@@ -892,7 +947,7 @@ export function createWorld(
     dustGeo.attributes.aAge.needsUpdate = true;
   }
 
-  const FLIES = lowPower ? 40 : 80;
+  const FLIES = quality === "high" ? 80 : 40;
   const flyPos = new Float32Array(FLIES * 3);
   const flyPhase = new Float32Array(FLIES);
   for (let i = 0; i < FLIES; i++) {
@@ -966,26 +1021,34 @@ export function createWorld(
     const forwardSpeed = chassis.velocity.dot(forward);
     const grounded = vehicle.wheelInfos.some((w) => w.isInContact);
 
-    // Throttle, reverse and brakes.
+    // Throttle, reverse and brakes. Keys give full input; a gamepad or touch stick gives partial input.
+    const keyThrottle = (controls.forward ? 1 : 0) - (controls.back ? 1 : 0);
+    const throttle = keyThrottle !== 0 ? keyThrottle : analog.throttle;
     const cap = controls.boost ? BOOST_SPEED : MAX_SPEED;
     let force = 0;
     let brake = 0;
-    if (controls.forward) {
+    if (controls.brake) {
+      brake = 14;
+    } else if (throttle > 0.05) {
       if (forwardSpeed < -1) brake = 10;
-      else if (forwardSpeed < cap) force = -ENGINE * (controls.boost ? 1.7 : 1);
-    } else if (controls.back) {
+      else if (forwardSpeed < cap * Math.max(0.35, throttle)) force = -ENGINE * (controls.boost ? 1.7 : 1) * throttle;
+    } else if (throttle < -0.05) {
       if (forwardSpeed > 1) brake = 10;
-      else if (forwardSpeed > -MAX_REVERSE) force = ENGINE * 0.7;
+      else if (forwardSpeed > -MAX_REVERSE) force = ENGINE * 0.7 * -throttle;
     } else {
       brake = 0.8; // rolling resistance
     }
+    const isBoosting = controls.boost && throttle > 0.05 && grounded;
+    if (isBoosting && !boosting) emit({ type: "boost" });
+    boosting = isBoosting;
     for (let i = 0; i < 4; i++) {
       vehicle.applyEngineForce(force, i);
       vehicle.setBrake(brake, i);
     }
 
     // Steering: smoothed, and gentler at speed.
-    const steerInput = (controls.left ? 1 : 0) - (controls.right ? 1 : 0);
+    const keySteer = (controls.left ? 1 : 0) - (controls.right ? 1 : 0);
+    const steerInput = keySteer !== 0 ? keySteer : analog.steer;
     const steerTarget = steerInput * 0.55 * (1 - Math.min(0.55, Math.abs(forwardSpeed) / 40));
     steering = THREE.MathUtils.lerp(steering, steerTarget, Math.min(1, 10 * dt));
     vehicle.setSteeringValue(steering, 0);
@@ -999,6 +1062,14 @@ export function createWorld(
 
     physics.step(1 / 60, dt, 4);
     jumpCooldown = Math.max(0, jumpCooldown - dt);
+
+    // Landing after a real airtime (jumps, ramps), for the thud sound and achievements.
+    const groundedAfter = vehicle.wheelInfos.some((w) => w.isInContact);
+    if (!groundedAfter) airTime += dt;
+    else {
+      if (airTime > 0.35) emit({ type: "land", strength: Math.min(1, airTime / 1.2) });
+      airTime = 0;
+    }
 
     // Auto-reset when flipped for a while, or if the rover somehow leaves the island.
     upsideDownFor = upVec.y < 0.3 ? upsideDownFor + dt : 0;
@@ -1039,6 +1110,13 @@ export function createWorld(
     const px = chassis.position.x;
     const pz = chassis.position.z;
     const py = rover.group.position.y;
+    const pitch = THREE.MathUtils.clamp(camBase.pitch + camUser.pitch, 0.2, 1.4);
+    const dist = camBase.dist * camUser.zoom;
+    cameraOffset.set(
+      Math.sin(camUser.yaw) * Math.cos(pitch) * dist,
+      Math.sin(pitch) * dist,
+      Math.cos(camUser.yaw) * Math.cos(pitch) * dist,
+    );
     const zoom = 1 + (Math.abs(forwardSpeed) / BOOST_SPEED) * 0.25;
     desired.set(px + cameraOffset.x * zoom, py + cameraOffset.y * zoom, pz + cameraOffset.z * zoom);
     camera.position.lerp(desired, Math.min(1, 2.6 * dt));
@@ -1074,6 +1152,24 @@ export function createWorld(
       currentZone = zoneId;
       onZoneChange(zoneId);
     }
+
+    if (frameHooks.size > 0) {
+      const state = readState(forwardSpeed, grounded);
+      for (const hook of frameHooks) hook(state, dt, elapsed);
+    }
+  }
+
+  function readState(speed?: number, grounded?: boolean): WorldState {
+    chassis.quaternion.vmult(LOCAL_FORWARD, forward);
+    return {
+      x: chassis.position.x,
+      z: chassis.position.z,
+      heading: Math.atan2(forward.x, forward.z),
+      speed: speed ?? chassis.velocity.dot(forward),
+      zone: currentZone,
+      y: chassis.position.y,
+      grounded: grounded ?? vehicle.wheelInfos.some((w) => w.isInContact),
+    };
   }
 
   function respawn() {
@@ -1081,26 +1177,74 @@ export function createWorld(
     place(lastSafe.x, lastSafe.z, lastSafe.heading);
   }
 
-  /* Rendering: bloom on capable screens, plain render elsewhere. */
+  /** Safe spots to teleport to: the start, each pad and points around the road. */
+  const respawnPoints: Array<{ x: number; z: number; heading: number }> = [
+    { x: SPAWN.x, z: SPAWN.z, heading: Math.PI },
+    ...ZONES.map((z) => ({ x: z.x, z: z.z, heading: Math.atan2(-z.x, -z.z) })),
+    // Road angles between the crate stacks (0.65, 1.95, 3.35, 4.45, 5.6) and ramps (1.3, 3.9).
+    ...[0, 0.98, 1.62, 2.65, 3.62, 4.17, 5.02].map((a) => ({
+      x: Math.sin(a) * ROAD_MID,
+      z: Math.cos(a) * ROAD_MID,
+      heading: a + Math.PI / 2,
+    })),
+  ];
+
+  /* Rendering: bloom on high quality, plain render otherwise. */
   let composer: EffectComposer | null = null;
   let bloom: UnrealBloomPass | null = null;
-  if (!lowPower) {
+  function ensureComposer() {
+    if (composer) return;
     composer = new EffectComposer(renderer);
     composer.addPass(new RenderPass(scene, camera));
     bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.55, 0.45, 0.82);
     composer.addPass(bloom);
     composer.addPass(new OutputPass());
   }
+  if (quality === "high") ensureComposer();
+
+  function applyQuality(next: Quality) {
+    const prev = quality;
+    quality = next;
+    renderer.setPixelRatio(pixelRatioFor(next));
+    const shadows = next !== "low";
+    const size = shadowSizeFor(next);
+    if (renderer.shadowMap.enabled !== shadows || sun.shadow.mapSize.x !== size) {
+      renderer.shadowMap.enabled = shadows;
+      sun.shadow.mapSize.set(size, size);
+      sun.shadow.map?.dispose();
+      sun.shadow.map = null;
+      // Materials compile with or without shadow code, so recompile them.
+      scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) m.needsUpdate = true;
+        }
+      });
+    }
+    if (next === "high") ensureComposer();
+    flies.visible = next !== "low";
+    dust.visible = next !== "low";
+    const scale = renderer.getPixelRatio() * 300;
+    dustMat.uniforms.uScale.value = scale;
+    flyMat.uniforms.uScale.value = scale;
+    if (prev !== next) resize();
+  }
+  flies.visible = quality !== "low";
+  dust.visible = quality !== "low";
 
   const timer = new THREE.Timer();
   renderer.setAnimationLoop((time) => {
     timer.update(time);
+    if (paused) return;
     step(Math.min(timer.getDelta(), 0.05), timer.getElapsed());
-    if (composer) composer.render();
+    if (composer && quality === "high") composer.render();
     else renderer.render(scene, camera);
   });
 
-  const resize = () => {
+  const raycaster = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+
+  function resize() {
     const parent = canvas.parentElement;
     if (!parent) return;
     const { clientWidth: w, clientHeight: h } = parent;
@@ -1109,10 +1253,10 @@ export function createWorld(
     bloom?.resolution.set(w, h);
     camera.aspect = w / h;
     // Pull the camera back on narrow screens so more of the island fits.
-    if (w < 640) cameraOffset.set(0, 19, 19);
-    else cameraOffset.copy(baseOffset);
+    camBase.pitch = w < 640 ? Math.PI / 4 : Math.atan2(13, 14.5);
+    camBase.dist = w < 640 ? Math.hypot(19, 19) : Math.hypot(13, 14.5);
     camera.updateProjectionMatrix();
-  };
+  }
   const observer = new ResizeObserver(resize);
   if (canvas.parentElement) observer.observe(canvas.parentElement);
   resize();
@@ -1130,10 +1274,88 @@ export function createWorld(
       if (jumpCooldown > 0 || !vehicle.wheelInfos.some((w) => w.isInContact)) return;
       jumpCooldown = 0.8;
       chassis.applyImpulse(new CANNON.Vec3(0, chassis.mass * 9, 0));
+      emit({ type: "jump" });
     },
     respawn,
     setAudio(next) {
       audio = next;
+    },
+    setAnalog(throttle, steer) {
+      analog.throttle = THREE.MathUtils.clamp(throttle, -1, 1);
+      analog.steer = THREE.MathUtils.clamp(steer, -1, 1);
+    },
+    setQuality: applyQuality,
+    setPaused(next) {
+      paused = next;
+    },
+    unstick() {
+      const { x, z } = chassis.position;
+      let best = respawnPoints[0];
+      let bestD = Infinity;
+      for (const p of respawnPoints) {
+        const d = Math.hypot(p.x - x, p.z - z);
+        if (d < bestD) {
+          bestD = d;
+          best = p;
+        }
+      }
+      upsideDownFor = 0;
+      place(best.x, best.z, best.heading);
+    },
+    resetAll() {
+      for (const c of crates) {
+        c.body.position.copy(c.home);
+        c.body.quaternion.set(0, 0, 0, 1);
+        c.body.velocity.setZero();
+        c.body.angularVelocity.setZero();
+        c.body.wakeUp();
+      }
+      upsideDownFor = 0;
+      lastSafe.x = SPAWN.x;
+      lastSafe.z = SPAWN.z;
+      lastSafe.heading = Math.PI;
+      place(SPAWN.x, SPAWN.z, Math.PI);
+      camUser.yaw = 0;
+      camUser.pitch = 0;
+      camUser.zoom = 1;
+    },
+    placeAt(x, z, heading) {
+      upsideDownFor = 0;
+      place(x, z, heading);
+    },
+    orbit(deltaYaw, deltaPitch) {
+      camUser.yaw += deltaYaw;
+      camUser.pitch = THREE.MathUtils.clamp(camUser.pitch + deltaPitch, 0.2 - camBase.pitch, 1.4 - camBase.pitch);
+    },
+    zoom(factor) {
+      camUser.zoom = THREE.MathUtils.clamp(camUser.zoom * factor, 0.5, 1.8);
+    },
+    resetCamera() {
+      camUser.yaw = 0;
+      camUser.pitch = 0;
+      camUser.zoom = 1;
+    },
+    hitTestRover(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      pointer.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+      raycaster.setFromCamera(pointer, camera);
+      return raycaster.intersectObjects([rover.group, ...rover.wheels], true).length > 0;
+    },
+    getState: () => readState(),
+    setCarColor(color) {
+      rover.paint.color.setHex(color);
+    },
+    addFrameHook(hook) {
+      frameHooks.add(hook);
+      return () => {
+        frameHooks.delete(hook);
+      };
+    },
+    addObject(object) {
+      scene.add(object);
+    },
+    removeObject(object) {
+      scene.remove(object);
     },
     dispose() {
       renderer.setAnimationLoop(null);

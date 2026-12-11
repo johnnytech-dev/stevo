@@ -6,7 +6,11 @@ import {
   ArrowRight,
   ArrowUp,
   ChevronsUp,
+  Flag,
+  MapIcon,
   RotateCcw,
+  Settings as SettingsIcon,
+  Trophy,
   Volume2,
   VolumeX,
   X,
@@ -17,9 +21,34 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { profile } from "@/data/profile";
 import { cn } from "@/lib/cn";
-import { RoverAudio } from "./audio";
-import { createWorld, ZONES, type Control, type WorldHandle, type ZoneId } from "./scene";
+import type { LibraryCredit } from "@/lib/credits";
+import {
+  ACHIEVEMENTS,
+  CAR_COLORS,
+  colorFor,
+  formatLap,
+  isColorUnlocked,
+  loadProgress,
+  saveProgress,
+  type AchievementId,
+  type CarColor,
+  type Progress,
+} from "./achievements";
+import type { RoverAudio } from "./audio";
+import type { Circuit, CircuitSnapshot } from "./circuit";
+import { ControlsPanel } from "./ControlsPanel";
+import { CreditsPanel } from "./CreditsPanel";
+import type { Guide } from "./guide";
+import { attachGamepad, attachPointerControls } from "./input";
+import { LoadingBar, LoadingScreen } from "./LoadingScreen";
+import { Minimap } from "./Minimap";
+import { OptionsMenu, type PanelId } from "./OptionsMenu";
+import { ProgressPanel } from "./ProgressPanel";
+import type { Control, Quality, WorldEvent, WorldHandle } from "./scene";
+import { DEFAULT_SETTINGS, detectQuality, loadSettings, lowerQuality, saveSettings, type Settings } from "./settings";
+import { Dialog } from "./ui/Dialog";
 import { ZoneContent } from "./ZonePanel";
+import { ZONES, type ZoneId } from "./zones";
 
 const KEY_MAP: Record<string, Control> = {
   ArrowUp: "forward",
@@ -32,13 +61,32 @@ const KEY_MAP: Record<string, Control> = {
   KeyD: "right",
   ShiftLeft: "boost",
   ShiftRight: "boost",
+  KeyB: "brake",
+  ControlLeft: "brake",
+  ControlRight: "brake",
 };
 
-const ALL_CONTROLS: Control[] = ["forward", "back", "left", "right", "boost"];
+const ALL_CONTROLS: Control[] = ["forward", "back", "left", "right", "boost", "brake"];
+
+/** How close (world units) the rover must be for Enter to open a stop it isn't parked on. */
+const INTERACT_RANGE = 10;
+
+const PANEL_TITLES: Record<PanelId, string> = {
+  options: "Options",
+  controls: "Controls",
+  map: "Map",
+  progress: "Progress and circuit",
+  credits: "Behind the scenes",
+};
 
 /** True when keys should go to a form field or button rather than the rover. */
 function isTypingTarget(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+}
+
+/** True when Space/Enter should activate the focused control instead of driving. */
+function isActivatable(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && /^(BUTTON|A|SUMMARY)$/.test(target.tagName);
 }
 
 interface TouchButtonProps {
@@ -67,28 +115,98 @@ function TouchButton({ control, label, icon: Icon, onControl }: TouchButtonProps
   );
 }
 
-export function ExploreWorld() {
+const hudButton =
+  "inline-flex size-11 items-center justify-center rounded-lg bg-slate-950/70 text-slate-100 backdrop-blur hover:text-cyan-300 focus-visible:outline-2 focus-visible:outline-cyan-400";
+
+interface Toast {
+  key: number;
+  title: string;
+  detail?: string;
+}
+
+export function ExploreWorld({ libraries = [] }: { libraries?: LibraryCredit[] }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const joystickRef = useRef<HTMLDivElement>(null);
+  const knobRef = useRef<HTMLDivElement>(null);
+  const zoneHeadingRef = useRef<HTMLHeadingElement>(null);
   const worldRef = useRef<WorldHandle | null>(null);
+  const guideRef = useRef<Guide | null>(null);
+  const circuitRef = useRef<Circuit | null>(null);
+  const audioRef = useRef<RoverAudio | null>(null);
+  const audioLoading = useRef<Promise<RoverAudio | null> | null>(null);
+  const mutedRef = useRef(false);
+  const settingsRef = useRef<Settings>(DEFAULT_SETTINGS);
+  const progressRef = useRef<Progress>({ unlocked: {}, seconds: 0 });
+  const panelRef = useRef<PanelId | null>(null);
+  const startedRef = useRef(false);
+  const zonePanelRef = useRef<ZoneId | null>(null);
+  const eventRef = useRef<(event: WorldEvent) => void>(() => {});
+  const zoneChangeRef = useRef<(id: ZoneId | null) => void>(() => {});
+  const focusZonePanel = useRef(false);
+
   const [zone, setZone] = useState<ZoneId | null>(null);
   const [dismissed, setDismissed] = useState<ZoneId | null>(null);
+  /** A stop opened with Enter while parked next to (not on) its pad. */
+  const [forcedZone, setForcedZone] = useState<ZoneId | null>(null);
   const [failed, setFailed] = useState(false);
   const [started, setStarted] = useState(false);
   const [muted, setMuted] = useState(false);
-  const audioRef = useRef<RoverAudio | null>(null);
-  const mutedRef = useRef(false);
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [activeQuality, setActiveQuality] = useState<Quality>("high");
+  const [panel, setPanel] = useState<PanelId | null>(null);
+  const [loading, setLoading] = useState({ progress: 0, label: "Starting" });
+  const [ready, setReady] = useState(false);
+  const [progress, setProgress] = useState<Progress>({ unlocked: {}, seconds: 0 });
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [lap, setLap] = useState<CircuitSnapshot | null>(null);
+  const [guideTarget, setGuideTarget] = useState<ZoneId | null>(null);
+  const [reducedMotion, setReducedMotion] = useState(false);
 
-  /** Creates the sound engine on the first user gesture (browsers block audio before that). */
-  const ensureAudio = useCallback((): RoverAudio | null => {
-    if (audioRef.current) return audioRef.current;
+  const panelZone = forcedZone ?? (zone && zone !== dismissed ? zone : null);
+  const panelInfo = panelZone ? ZONES.find((z) => z.id === panelZone) : undefined;
+
+  useEffect(() => {
+    panelRef.current = panel;
+    startedRef.current = started;
+    zonePanelRef.current = panelZone;
+  }, [panel, started, panelZone]);
+
+  /* ---------------------------------------------------------------- */
+  /* Sound (loaded lazily after the first interaction)                 */
+  /* ---------------------------------------------------------------- */
+
+  const ensureAudio = useCallback((): Promise<RoverAudio | null> => {
+    audioRef.current?.resume();
+    if (audioLoading.current) return audioLoading.current;
+    let ctx: AudioContext;
     try {
-      const audio = new RoverAudio(mutedRef.current);
-      audioRef.current = audio;
-      worldRef.current?.setAudio(audio);
-      return audio;
+      // Created inside the gesture so the browser lets it play; the synth code loads afterwards.
+      ctx = new AudioContext();
     } catch {
-      return null;
+      audioLoading.current = Promise.resolve(null);
+      return audioLoading.current;
     }
+    audioLoading.current = import("./audio")
+      .then(({ RoverAudio }) => {
+        const audio = new RoverAudio(mutedRef.current, ctx);
+        audioRef.current = audio;
+        worldRef.current?.setAudio(audio);
+        if (document.hidden) audio.suspend();
+        return audio;
+      })
+      .catch(() => null);
+    return audioLoading.current;
+  }, []);
+
+  const playSound = useCallback((play: (audio: RoverAudio) => void) => {
+    if (audioRef.current) play(audioRef.current);
+  }, []);
+
+  const updateSettings = useCallback((patch: Partial<Settings>) => {
+    const next = { ...settingsRef.current, ...patch };
+    settingsRef.current = next;
+    setSettings(next);
+    saveSettings(next);
   }, []);
 
   const toggleMute = useCallback(() => {
@@ -96,92 +214,452 @@ export function ExploreWorld() {
     mutedRef.current = next;
     setMuted(next);
     audioRef.current?.setMuted(next);
-  }, []);
+    updateSettings({ muted: next });
+  }, [updateSettings]);
+
+  /* ---------------------------------------------------------------- */
+  /* Achievements                                                      */
+  /* ---------------------------------------------------------------- */
+
+  const unlock = useCallback(
+    (id: AchievementId) => {
+      const current = progressRef.current;
+      if (current.unlocked[id]) return;
+      const next: Progress = { ...current, unlocked: { ...current.unlocked, [id]: new Date().toISOString() } };
+      progressRef.current = next;
+      saveProgress(next);
+      setProgress(next);
+      const achievement = ACHIEVEMENTS.find((a) => a.id === id);
+      const color = colorFor(id);
+      setToast({
+        key: Date.now(),
+        title: `Achievement: ${achievement?.title ?? id}`,
+        detail: color ? `New car colour unlocked: ${color.label}` : achievement?.description,
+      });
+      playSound((a) => a.achievement());
+    },
+    [playSound],
+  );
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  const honk = useCallback(() => {
+    void ensureAudio().then((audio) => audio?.honk());
+    unlock("honk");
+  }, [ensureAudio, unlock]);
+
+  /** Enter / gamepad Y: open the stop the rover is on or next to. */
+  const interact = useCallback(() => {
+    const world = worldRef.current;
+    if (!world) return;
+    const state = world.getState();
+    if (state.zone) {
+      setForcedZone(state.zone);
+    } else {
+      const near = ZONES.map((z) => ({ z, d: Math.hypot(z.x - state.x, z.z - state.z) }))
+        .filter(({ d }) => d < INTERACT_RANGE)
+        .sort((a, b) => a.d - b.d)[0];
+      if (!near) return;
+      setForcedZone(near.z.id);
+    }
+    playSound((a) => a.padOpen());
+    focusZonePanel.current = true;
+  }, [playSound]);
+
+  // After Enter opens a stop, move keyboard focus to its panel so it can be read and tabbed through.
+  useEffect(() => {
+    if (panelZone && focusZonePanel.current) {
+      focusZonePanel.current = false;
+      zoneHeadingRef.current?.focus();
+    }
+  }, [panelZone]);
+
+  const closeZonePanel = useCallback(() => {
+    if (forcedZone) setForcedZone(null);
+    setDismissed(zone);
+  }, [forcedZone, zone]);
+
+  /* ---------------------------------------------------------------- */
+  /* World events (kept in refs so the 3D loop always calls the latest) */
+  /* ---------------------------------------------------------------- */
+
+  useEffect(() => {
+    eventRef.current = (event) => {
+      switch (event.type) {
+        case "jump":
+          unlock("jump");
+          break;
+        case "land":
+          playSound((a) => a.land(event.strength));
+          if (event.strength > 0.83) unlock("big-air"); // more than a second in the air
+          break;
+        case "boost":
+          unlock("boost");
+          break;
+        case "crate":
+          unlock("crate");
+          break;
+      }
+    };
+    zoneChangeRef.current = (id) => {
+      setZone(id);
+      setDismissed(null);
+      setForcedZone(null);
+      if (!id) return;
+      playSound((a) => a.padOpen());
+      unlock(`visit-${id}`);
+      const visited = ZONES.every((z) => z.id === id || progressRef.current.unlocked[`visit-${z.id}`]);
+      if (visited) unlock("tour");
+      setGuideTarget((target) => (target === id ? null : target));
+    };
+  }, [playSound, unlock]);
+
+  /* ---------------------------------------------------------------- */
+  /* World setup: load the engine lazily, build the island, wire inputs */
+  /* ---------------------------------------------------------------- */
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    let world: WorldHandle;
-    try {
-      world = createWorld(
-        canvas,
-        (id) => {
-          setZone(id);
-          setDismissed(null);
-        },
-        { reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches },
-      );
-    } catch {
-      // WebGL unavailable: show the fallback message instead of the world.
-      queueMicrotask(() => setFailed(true));
-      return;
-    }
-    worldRef.current = world;
+    let cancelled = false;
+    const cleanups: Array<() => void> = [];
 
-    // Deep links such as /explore#projects start at that stop.
-    const startZone = ZONES.find((z) => `#${z.id}` === window.location.hash);
-    if (startZone) {
-      world.driveTo(startZone.id);
-      // A link to a specific stop skips the start screen (deferred so it isn't a sync update in the effect).
-      queueMicrotask(() => setStarted(true));
-    }
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const saved = loadSettings();
+    settingsRef.current = saved;
+    mutedRef.current = saved.muted;
+    progressRef.current = loadProgress();
+    const initialQuality: Quality = saved.quality === "auto" ? detectQuality() : saved.quality;
+    queueMicrotask(() => {
+      setReducedMotion(reduced);
+      setSettings(saved);
+      setMuted(saved.muted);
+      setProgress(progressRef.current);
+      setActiveQuality(initialQuality);
+      setLoading({ progress: 5, label: "Downloading the 3D engine" });
+    });
+
+    // The download size isn't known in advance, so ease towards 70% until it arrives.
+    let shown = 5;
+    const creep = window.setInterval(() => {
+      shown += (70 - shown) * 0.08;
+      setLoading({ progress: shown, label: "Downloading the 3D engine" });
+    }, 120);
+    cleanups.push(() => window.clearInterval(creep));
+
+    import("./engine")
+      .then((engine) => {
+        window.clearInterval(creep);
+        if (cancelled) return;
+        setLoading({ progress: 75, label: "Building the island" });
+        // Let the label paint before the (synchronous) build.
+        requestAnimationFrame(() => {
+          if (cancelled) return;
+          let world: WorldHandle;
+          try {
+            world = engine.createWorld(canvas, (id) => zoneChangeRef.current(id), {
+              reducedMotion: reduced,
+              quality: initialQuality,
+              onEvent: (event) => eventRef.current(event),
+            });
+          } catch {
+            // WebGL unavailable: show the fallback message instead of the world.
+            setFailed(true);
+            return;
+          }
+          worldRef.current = world;
+          cleanups.push(() => {
+            world.dispose();
+            worldRef.current = null;
+          });
+          if (audioRef.current) world.setAudio(audioRef.current);
+
+          const color = CAR_COLORS.find((c) => c.id === saved.carColor);
+          if (color && isColorUnlocked(color, progressRef.current)) world.setCarColor(color.hex);
+
+          // Map guide arrow and the lap circuit.
+          const guide = engine.createGuide(world, () => setGuideTarget(null), 4.2);
+          guideRef.current = guide;
+          const circuit = engine.createCircuit(
+            world,
+            {
+              onChange: (snap) => setLap(snap),
+              onCheckpoint: () => playSound((a) => a.checkpoint()),
+              onLap: (_time, best) => {
+                playSound((a) => a.lap(best));
+                unlock("lap");
+              },
+            },
+            reduced,
+          );
+          circuitRef.current = circuit;
+          setLap(circuit.getSnapshot());
+          cleanups.push(() => {
+            guide.dispose();
+            circuit.dispose();
+            guideRef.current = null;
+            circuitRef.current = null;
+          });
+
+          // Deep links such as /#projects start at that stop and skip the start screen.
+          const startZone = ZONES.find((z) => `#${z.id}` === window.location.hash);
+          if (startZone) {
+            world.driveTo(startZone.id);
+            setStarted(true);
+          }
+
+          // Auto quality: step down if the frame rate stays low.
+          if (saved.quality === "auto") {
+            let elapsed = 0;
+            let frames = 0;
+            let warmup = 4;
+            let current = initialQuality;
+            const unhook = world.addFrameHook((_state, dt) => {
+              if (settingsRef.current.quality !== "auto" || current === "low") return;
+              if (warmup > 0) {
+                warmup -= dt;
+                return;
+              }
+              elapsed += dt;
+              frames += 1;
+              if (elapsed < 3) return;
+              const fps = frames / elapsed;
+              elapsed = 0;
+              frames = 0;
+              if (fps < 40) {
+                current = lowerQuality(current);
+                world.setQuality(current);
+                setActiveQuality(current);
+                warmup = 3;
+              }
+            });
+            cleanups.push(unhook);
+          }
+
+          // Pointer (mouse drag/wheel camera, touch joystick and pinch) and gamepad input.
+          cleanups.push(
+            attachPointerControls(canvas, world, {
+              onTapRover: () => world.jump(),
+              onGesture: () => void ensureAudio(),
+              joystick: joystickRef.current,
+              joystickKnob: knobRef.current,
+            }),
+            attachGamepad(world, {
+              jump: () => world.jump(),
+              interact: () => interact(),
+              openOptions: () => setPanel((p) => (p ? null : "options")),
+              onGesture: () => {
+                if (!startedRef.current) setStarted(true);
+              },
+              isBlocked: () => panelRef.current !== null,
+            }),
+          );
+
+          setLoading({ progress: 90, label: "Loading fonts" });
+          const finish = () => {
+            if (cancelled) return;
+            setLoading({ progress: 100, label: "Ready" });
+            setReady(true);
+          };
+          // Fonts are needed for the signs; don't wait forever for them.
+          Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 2500))]).then(() =>
+            requestAnimationFrame(finish),
+          );
+        });
+      })
+      .catch(() => {
+        window.clearInterval(creep);
+        if (!cancelled) setFailed(true);
+      });
+
+    return () => {
+      cancelled = true;
+      for (const fn of cleanups.reverse()) fn();
+      audioRef.current?.close();
+      audioRef.current = null;
+      audioLoading.current = null;
+    };
+    // The world is created once; callbacks it needs are stable or read through refs.
+  }, [ensureAudio, interact, playSound, unlock]);
+
+  /* ---------------------------------------------------------------- */
+  /* Keyboard, focus, visibility and play time                         */
+  /* ---------------------------------------------------------------- */
+
+  useEffect(() => {
+    const releaseAll = () => ALL_CONTROLS.forEach((c) => worldRef.current?.setControl(c, false));
 
     const onKey = (down: boolean) => (event: KeyboardEvent) => {
-      if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+      const world = worldRef.current;
       const firstPress = down && !event.repeat;
+      if (isTypingTarget(event.target)) return;
+
+      // Ctrl is a brake key on its own; other Ctrl/Cmd/Alt shortcuts belong to the browser.
+      if (event.code === "ControlLeft" || event.code === "ControlRight") {
+        if (!panelRef.current) world?.setControl("brake", down);
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+      if (event.code === "KeyM") {
+        if (firstPress) toggleMute();
+        return;
+      }
+      if (event.code === "KeyN") {
+        if (firstPress) setPanel((p) => (p === "map" ? null : p ? p : "map"));
+        return;
+      }
+      // While a panel is open, keys belong to it (the dialog handles Escape itself).
+      if (panelRef.current) return;
+
+      if (down) void ensureAudio();
       switch (event.code) {
-        case "KeyH":
-          if (firstPress) ensureAudio()?.honk();
+        case "Escape":
+          if (firstPress && zonePanelRef.current) closeZonePanel();
           return;
-        case "KeyM":
-          if (firstPress) toggleMute();
+        case "KeyH":
+          if (firstPress) honk();
           return;
         case "KeyR":
-          if (firstPress) world.respawn();
+          if (firstPress) world?.respawn();
+          return;
+        case "Enter":
+        case "NumpadEnter":
+          if (isActivatable(event.target)) return;
+          if (firstPress) interact();
           return;
         case "Space": {
           // Let Space activate a focused button or link instead of jumping.
-          const onControl = event.target instanceof HTMLElement && /^(BUTTON|A)$/.test(event.target.tagName);
-          if (onControl) return;
+          if (isActivatable(event.target)) return;
           event.preventDefault();
-          if (firstPress) world.jump();
+          if (firstPress) world?.jump();
           return;
         }
       }
       const control = KEY_MAP[event.code];
-      if (!control) return;
+      if (!control || !world) return;
       event.preventDefault();
-      if (down) ensureAudio();
       world.setControl(control, down);
     };
     const keyDown = onKey(true);
     const keyUp = onKey(false);
-    // Releasing keys when the tab loses focus stops the rover driving on by itself.
-    const release = () => ALL_CONTROLS.forEach((c) => world.setControl(c, false));
-    const gesture = () => ensureAudio();
+    const gesture = () => void ensureAudio();
+
+    // Pause the world and sound while the tab is hidden.
+    const visibility = () => {
+      const hidden = document.hidden;
+      worldRef.current?.setPaused(hidden);
+      if (hidden) {
+        releaseAll();
+        audioRef.current?.suspend();
+      } else {
+        audioRef.current?.resume();
+      }
+    };
+
     window.addEventListener("keydown", keyDown);
     window.addEventListener("keyup", keyUp);
-    window.addEventListener("blur", release);
+    // Releasing keys when the tab loses focus stops the rover driving on by itself.
+    window.addEventListener("blur", releaseAll);
     window.addEventListener("pointerdown", gesture);
-
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       window.removeEventListener("keydown", keyDown);
       window.removeEventListener("keyup", keyUp);
-      window.removeEventListener("blur", release);
+      window.removeEventListener("blur", releaseAll);
       window.removeEventListener("pointerdown", gesture);
-      audioRef.current?.close();
-      audioRef.current = null;
-      world.dispose();
-      worldRef.current = null;
+      document.removeEventListener("visibilitychange", visibility);
     };
-  }, [ensureAudio, toggleMute]);
+  }, [closeZonePanel, ensureAudio, honk, interact, toggleMute]);
 
-  const panelZone = zone && zone !== dismissed ? zone : null;
-  const panelInfo = panelZone ? ZONES.find((z) => z.id === panelZone) : undefined;
+  // Release held keys when a panel opens so the rover doesn't keep driving underneath it.
+  useEffect(() => {
+    if (panel) ALL_CONTROLS.forEach((c) => worldRef.current?.setControl(c, false));
+  }, [panel]);
+
+  // Time on the island (only while playing and visible), saved every 10 seconds.
+  useEffect(() => {
+    if (!started) return;
+    let tick = 0;
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      const p = progressRef.current;
+      const next = { ...p, seconds: p.seconds + 1 };
+      progressRef.current = next;
+      if (++tick % 10 === 0) saveProgress(next);
+      if (next.seconds >= 300) unlock("time-5");
+      if (next.seconds >= 900) unlock("time-15");
+      if (panelRef.current === "progress") setProgress(progressRef.current);
+    }, 1000);
+    return () => {
+      window.clearInterval(id);
+      saveProgress(progressRef.current);
+    };
+  }, [started, unlock]);
+
+  /* ---------------------------------------------------------------- */
+  /* Panel actions                                                     */
+  /* ---------------------------------------------------------------- */
 
   const setControl = useCallback((control: Control, active: boolean) => {
     worldRef.current?.setControl(control, active);
   }, []);
+
+  const openPanel = useCallback((id: PanelId) => {
+    if (id === "progress") setProgress(progressRef.current);
+    setPanel(id);
+  }, []);
+
+  const onQuality = useCallback(
+    (quality: Settings["quality"]) => {
+      updateSettings({ quality });
+      const resolved = quality === "auto" ? detectQuality() : quality;
+      worldRef.current?.setQuality(resolved);
+      setActiveQuality(resolved);
+    },
+    [updateSettings],
+  );
+
+  const onCarColor = useCallback(
+    (color: CarColor) => {
+      updateSettings({ carColor: color.id });
+      worldRef.current?.setCarColor(color.hex);
+    },
+    [updateSettings],
+  );
+
+  const startCircuit = useCallback(() => {
+    setPanel(null);
+    setStarted(true);
+    setGuideTarget(null);
+    guideRef.current?.setTarget(null);
+    circuitRef.current?.start();
+    void ensureAudio();
+  }, [ensureAudio]);
+
+  const stopCircuit = useCallback(() => circuitRef.current?.stop(), []);
+
+  const pickOnMap = useCallback((id: ZoneId) => {
+    const target = ZONES.find((z) => z.id === id);
+    if (!target) return;
+    setGuideTarget(id);
+    guideRef.current?.setTarget({ x: target.x, z: target.z, color: target.color });
+    setPanel(null);
+  }, []);
+
+  const cancelGuide = useCallback(() => {
+    setGuideTarget(null);
+    guideRef.current?.setTarget(null);
+  }, []);
+
+  const getState = useCallback(() => worldRef.current?.getState() ?? null, []);
+
+  const guideInfo = guideTarget ? ZONES.find((z) => z.id === guideTarget) : undefined;
+  const lapActive = lap && lap.status !== "idle";
 
   return (
     <div className="fixed inset-0 overflow-hidden bg-slate-950 select-none">
@@ -192,8 +670,15 @@ export function ExploreWorld() {
         className="absolute inset-0 block size-full touch-none"
       />
 
+      {/* Virtual joystick shown under the finger while driving by touch. */}
+      <div ref={joystickRef} hidden className="pointer-events-none fixed top-0 left-0 z-10" aria-hidden="true">
+        <div className="-mt-12 -ml-12 grid size-24 place-items-center rounded-full border-2 border-slate-100/30 bg-slate-950/20">
+          <div ref={knobRef} className="size-10 rounded-full bg-slate-100/50" />
+        </div>
+      </div>
+
       {failed ? (
-        <div className="absolute inset-0 grid place-items-center p-6 text-center">
+        <div className="absolute inset-0 z-30 grid place-items-center bg-slate-950 p-6 text-center">
           <div>
             <p className="text-lg text-slate-100">Your browser couldn&apos;t start the 3D view.</p>
             <Link href="/classic" className="mt-4 inline-block text-cyan-300 underline underline-offset-4">
@@ -227,6 +712,39 @@ export function ExploreWorld() {
           </div>
           <h1 className="mt-3 text-lg font-bold text-slate-50 drop-shadow sm:text-xl">{profile.name}</h1>
           <p className="text-xs text-cyan-300 drop-shadow sm:text-sm">{profile.headline[0]}</p>
+          {/* Options, map and progress. */}
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => openPanel("options")}
+              aria-label="Options"
+              aria-haspopup="dialog"
+              title="Options"
+              className={hudButton}
+            >
+              <SettingsIcon className="size-5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => openPanel("map")}
+              aria-label="Map (N)"
+              aria-haspopup="dialog"
+              title="Map (N)"
+              className={hudButton}
+            >
+              <MapIcon className="size-5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => openPanel("progress")}
+              aria-label="Progress and circuit"
+              aria-haspopup="dialog"
+              title="Progress and circuit"
+              className={hudButton}
+            >
+              <Trophy className="size-5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
         <nav aria-label="Jump to a stop" className="pointer-events-auto max-w-full">
           <ul className="flex flex-wrap justify-end gap-1.5">
@@ -250,6 +768,67 @@ export function ExploreWorld() {
           </ul>
         </nav>
       </div>
+
+      {/* Lap timer while the circuit is on. */}
+      {lapActive && lap ? (
+        <div
+          className="pointer-events-auto absolute top-48 left-4 z-10 w-[min(calc(100vw-2rem),300px)] rounded-xl sm:left-6 border border-amber-300/40 bg-slate-950/85 p-3 text-center backdrop-blur"
+          role="region"
+          aria-label="Circuit"
+        >
+          {lap.status === "countdown" ? (
+            <p className="font-mono text-3xl font-bold text-amber-200" aria-live="assertive">
+              {Math.ceil(lap.countdown)}
+            </p>
+          ) : (
+            <p className="font-mono text-2xl font-bold text-slate-50">{formatLap(lap.time)}</p>
+          )}
+          <p className="mt-1 text-xs text-slate-300" aria-live="polite">
+            {lap.status === "finished"
+              ? lap.newBest
+                ? "New best lap! Saved on this device."
+                : "Lap complete."
+              : lap.status === "running"
+                ? `Gate ${Math.min(lap.passed + 1, lap.total)} of ${lap.total}: follow the glowing gate`
+                : "Get ready…"}
+          </p>
+          <p className="text-xs text-slate-400">
+            Best: <span className="font-mono">{lap.best ? formatLap(lap.best) : "none yet"}</span> (this device)
+          </p>
+          <div className="mt-2 flex justify-center gap-2">
+            <button
+              type="button"
+              onClick={startCircuit}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-amber-300 px-3 text-sm font-semibold text-slate-950 hover:bg-amber-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
+            >
+              <Flag className="size-4" aria-hidden="true" />
+              Restart
+            </button>
+            <button
+              type="button"
+              onClick={stopCircuit}
+              className="inline-flex min-h-11 items-center rounded-lg border border-slate-600 px-3 text-sm text-slate-200 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-cyan-400"
+            >
+              {lap.status === "finished" ? "Close" : "Stop"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Route hint after picking a stop on the map. */}
+      {guideInfo && !lapActive ? (
+        <div className="absolute top-48 left-4 z-10 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-full sm:left-6 border border-slate-700 bg-slate-950/85 py-1 pr-1 pl-4 text-sm text-slate-100 backdrop-blur">
+          <span aria-live="polite">Follow the arrow to {guideInfo.label}</span>
+          <button
+            type="button"
+            onClick={cancelGuide}
+            aria-label="Stop showing the way"
+            className="inline-flex size-11 items-center justify-center rounded-full text-slate-400 hover:bg-slate-800 hover:text-slate-50 focus-visible:outline-2 focus-visible:outline-cyan-400"
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
 
       {/* Driving hint (keyboard) and on-screen controls (touch). */}
       <p className="pointer-events-none absolute bottom-6 left-6 hidden rounded-lg bg-slate-950/70 px-3 py-2 text-xs text-slate-300 backdrop-blur pointer-fine:block">
@@ -287,6 +866,22 @@ export function ExploreWorld() {
         {zone ? `Arrived at ${ZONES.find((z) => z.id === zone)?.label}.` : ""}
       </p>
 
+      {/* Achievement toast. */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-56 z-10 flex justify-center px-4 pointer-fine:bottom-20" aria-live="polite">
+        {toast ? (
+          <div
+            key={toast.key}
+            className="motion-safe:animate-dialog-in flex items-center gap-3 rounded-xl border border-emerald-400/40 bg-slate-950/90 px-4 py-3 shadow-xl backdrop-blur"
+          >
+            <Trophy className="size-5 shrink-0 text-amber-300" aria-hidden="true" />
+            <div className="text-sm">
+              <p className="font-semibold text-slate-50">{toast.title}</p>
+              {toast.detail ? <p className="text-xs text-slate-300">{toast.detail}</p> : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+
       {/* Info panel for the current stop. */}
       {panelZone && panelInfo ? (
         <section
@@ -294,12 +889,12 @@ export function ExploreWorld() {
           className="motion-safe:animate-dialog-in absolute inset-x-3 bottom-3 max-h-[55vh] overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900/90 p-5 shadow-2xl backdrop-blur-md pointer-coarse:bottom-40 sm:inset-x-auto sm:top-28 sm:right-6 sm:bottom-auto sm:max-h-[calc(100vh-9rem)] sm:w-[400px]"
         >
           <div className="flex items-start justify-between gap-4">
-            <h2 id="zone-title" className="text-xl font-semibold text-slate-50">
+            <h2 id="zone-title" ref={zoneHeadingRef} tabIndex={-1} className="text-xl font-semibold text-slate-50 focus:outline-none">
               {panelInfo.label}
             </h2>
             <button
               type="button"
-              onClick={() => setDismissed(panelZone)}
+              onClick={closeZonePanel}
               aria-label="Close panel"
               className="-mt-1 -mr-1 inline-flex size-8 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100"
             >
@@ -311,6 +906,53 @@ export function ExploreWorld() {
           </div>
         </section>
       ) : null}
+
+      {/* Options, controls, map, progress and credits share one dialog so focus returns to the opener. */}
+      <Dialog
+        open={panel !== null}
+        title={panel ? PANEL_TITLES[panel] : ""}
+        onClose={() => setPanel(null)}
+        onBack={panel && panel !== "options" ? () => setPanel("options") : undefined}
+        className={panel === "credits" || panel === "controls" ? "w-[min(94vw,560px)]" : undefined}
+      >
+        {panel === "options" ? (
+          <OptionsMenu
+            settings={settings}
+            activeQuality={activeQuality}
+            muted={muted}
+            onToggleMute={toggleMute}
+            onQuality={onQuality}
+            onUnstick={() => {
+              worldRef.current?.unstick();
+              setPanel(null);
+            }}
+            onResetWorld={() => {
+              circuitRef.current?.stop();
+              worldRef.current?.resetAll();
+              setPanel(null);
+            }}
+            onOpen={openPanel}
+          />
+        ) : panel === "controls" ? (
+          <ControlsPanel />
+        ) : panel === "map" ? (
+          <Minimap getState={getState} target={guideTarget} onPick={pickOnMap} reducedMotion={reducedMotion} />
+        ) : panel === "progress" ? (
+          <ProgressPanel
+            progress={progress}
+            carColor={settings.carColor}
+            onCarColor={onCarColor}
+            bestLap={lap?.best ?? null}
+            circuitReady={ready}
+            onStartCircuit={startCircuit}
+          />
+        ) : panel === "credits" ? (
+          <CreditsPanel libraries={libraries} />
+        ) : null}
+      </Dialog>
+
+      {/* Loading screen when the start screen has been passed (or skipped) before the world is ready. */}
+      {started && !ready && !failed ? <LoadingScreen progress={loading.progress} label={loading.label} /> : null}
 
       {/* Start screen over the live world. */}
       {!started && !failed ? (
@@ -331,12 +973,17 @@ export function ExploreWorld() {
               Hop in and drive around the island. Each glowing pad holds part of my story: about me, projects,
               experience, tech stack and how to reach me.
             </p>
+            {!ready ? (
+              <div className="mt-5 text-left">
+                <LoadingBar progress={loading.progress} label={loading.label} />
+              </div>
+            ) : null}
             <button
               type="button"
               autoFocus
               onClick={() => {
                 setStarted(true);
-                ensureAudio();
+                void ensureAudio();
               }}
               className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-400 px-5 py-3 font-semibold text-slate-950 shadow-[0_0_24px_-6px] shadow-cyan-400/60 hover:bg-cyan-300"
             >

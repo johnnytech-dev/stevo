@@ -57,6 +57,15 @@ lib/
 
 The homepage is an original 3D island built with Three.js, with real physics from cannon-es: a rover with sprung suspension on terrain that matches the visible hills, stacked crates that topple, and ramps on the ring road. Controls: WASD or arrow keys to drive, Shift to boost, Space to jump, R to reset, H to honk, M to mute (on-screen buttons on touch screens). Sounds are synthesised with Web Audio, so there are no audio files. Park on a glowing pad to open that section. The quick-jump buttons and deep links such as `/#projects` take you straight to a stop. The regular site is at `/classic`, and old `/explore` links redirect to `/`. Its panels read from the same `data/` files as the main site, so there is nothing extra to update. Stop positions, colours and scenery live in `components/explore/scene.ts`.
 
+Extras on the 3D homepage (all in `components/explore/`; nothing is sent to a server):
+
+- **Options** (gear button): sound, graphics quality (Auto/Low/Medium/High), "I'm stuck", reset world, and links to Controls, Map, Progress and Behind the scenes. Saved in localStorage (`settings.ts`).
+- **Controls**: B or Ctrl to brake, Enter to open the nearby stop, N for the map, drag/wheel to move the camera. On touch screens, drag one finger to drive, use two fingers to rotate or pinch-zoom, and tap the rover to jump. A gamepad also works (`input.ts`). The full list is in the Controls panel.
+- **Map** (`Minimap.tsx`): live rover position; pick a stop to get a guide arrow (`guide.ts`).
+- **Achievements and circuit** (`achievements.ts`, `circuit.ts`): unlock car colours; timed lap with the best time saved on this device.
+- **Behind the scenes** (`CreditsPanel.tsx`): the library list is read from `package.json` at build time (`lib/credits.ts`). Set `SOURCE_REPO_URL` in `CreditsPanel.tsx` to show a source link.
+- The 3D engine loads lazily (`engine.ts`) behind a progress bar, pauses when the tab is hidden, and respects `prefers-reduced-motion`.
+
 ## Customizing
 
 All content lives in `data/`. Components only render it.
